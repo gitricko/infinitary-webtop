@@ -1,7 +1,17 @@
 ARG CODE_SERVER_VERSION=4.150.0
 ARG TARGETARCH
+ARG NODE_VERSION=26.15.0
+ARG NINEROUTER_VERSION=0.6.2
+ARG OMNIROUTE_VERSION
+ARG PI_VERSION
+ARG MNEMON_VERSION
+ARG HERDR_VERSION
+ARG HC_VERSION
 
-# Blank webtop base: Ubuntu MATE desktop in the browser (LinuxServer.io).
+# Stage 1: Node.js build environment
+FROM node:${NODE_VERSION}-slim AS node-bin
+
+# Stage 2: Webtop base
 FROM lscr.io/linuxserver/webtop:ubuntu-mate
 
 # Minimal apt layer - no agent tooling baked in.
@@ -21,15 +31,12 @@ RUN curl -fsSL https://code-server.dev/install.sh \
     ln -fs /usr/local/lib/code-server/bin/code-server /usr/local/bin/code && \
     rm -rf ~/.cache
 
-# Pin 9router version (same style as CODE_SERVER_VERSION pin)
-FROM node:${NODE_VERSION:-26.15.0}-slim AS node-bin
-
 # Copy Node.js binaries and libraries from node-bin stage
 COPY --from=node-bin --chown=abc:abc /usr/local/bin/node /usr/local/bin/
 COPY --from=node-bin --chown=abc:abc /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
-# Pin 9router version
+# Pin 9router version (same style as CODE_SERVER_VERSION pin)
 ARG NINEROUTER_VERSION=0.6.2
 
 # Install tailscale
