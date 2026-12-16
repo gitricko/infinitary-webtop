@@ -47,14 +47,14 @@ RUN npm install -g "wreq-js@^3.2.0" "playwright-core@^1.62.1"
 ARG NINEROUTER_VERSION
 RUN npm install -g 9router@${NINEROUTER_VERSION} && npm cache clean --force
 
-# Copy start scripts into /custom-cont-init.d
-COPY --chown=abc:abc *.sh /custom-cont-init.d
+# Start desktop launchers and bootstrap scripts automatically when the desktop loads
+RUN mkdir -p /custom-cont-init.d
+COPY --chown=abc:abc start-*.sh /custom-cont-init.d
 COPY --chown=abc:abc *.json /custom-cont-init.d
 
 # Move self-check out of the init dir so it never auto-runs as an init script
 # (hermes-webtop does the same): the boot report is launched by
-# start-selfcheck.sh, CI re-runs it via `docker exec ... self-check`.
-RUN mv /custom-cont-init.d/self-check.sh /usr/local/bin/self-check && chmod +x /usr/local/bin/self-check
+COPY --chown=abc:abc self-check.sh /usr/local/bin/self-check
 
 # Default shell is zsh for root and abc.
 RUN usermod -s "$(command -v zsh)" root && usermod -s "$(command -v zsh)" abc
