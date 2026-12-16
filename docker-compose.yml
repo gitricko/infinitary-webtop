@@ -21,6 +21,8 @@ services:
     ports:
       # Webtop GUI (browser desktop)
       - 3000:3000
+      # 9Router LLM API
+      - 7352:7352
       # code-server IDE
       - 8888:8888
 
@@ -32,6 +34,11 @@ services:
 
     networks:
       - infinitary-webtop-net
+
+    devices:
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
 
 networks:
   infinitary-webtop-net:
