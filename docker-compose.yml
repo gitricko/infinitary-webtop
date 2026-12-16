@@ -1,0 +1,43 @@
+name: infinitary-webtop
+services:
+  infinitary-webtop:
+    # Uses the specific Ubuntu-based MATE tag from LinuxServer.io
+    image: ${DOCKER_URI:-ghcr.io/gitricko/infinitary-webtop:latest}
+    container_name: infinitary-webtop
+
+    environment:
+      # Set your User ID and Group ID to match the host user (run 'id $USER' in your terminal)
+      - PUID=${DOCKER_PUID:-1000}
+      - PGID=${DOCKER_PGID:-1000}
+      # Set your timezone
+      - TZ=America/New_York
+      # Optional: for reverse proxies
+      - SUBFOLDER=/
+
+    volumes:
+      - infinitary-webtop-config:/config
+      - .:/codespace
+
+    ports:
+      # Webtop GUI (browser desktop)
+      - 3000:3000
+      # code-server IDE
+      - 8888:8888
+
+    # Recommended to prevent modern web browsers from crashing
+    shm_size: "1gb"
+
+    # Ensures the container restarts automatically unless you explicitly stop it
+    restart: unless-stopped
+
+    networks:
+      - infinitary-webtop-net
+
+networks:
+  infinitary-webtop-net:
+    driver: bridge
+
+volumes:
+  infinitary-webtop-config:
+    external: false
+    name: infinitary-webtop-config

@@ -1,0 +1,4 @@
+services:
+  infinitary-webtop:
+    network_mode: bridge
+    networks: !reset []
