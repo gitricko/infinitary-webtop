@@ -4,9 +4,13 @@ ARG TARGETARCH
 # Blank webtop base: Ubuntu MATE desktop in the browser (LinuxServer.io).
 FROM lscr.io/linuxserver/webtop:ubuntu-mate
 
-# Minimal apt layer only - no agent tooling baked in.
+# Minimal apt layer - no agent tooling baked in.
+# xvfb + libfuse2t64 are the hard Depends of the Infinitary .deb that the
+# webtop base does not ship (everything else in its Depends comes from the base),
+# so `apt-get install ./infinitary-*.deb` works with no apt lists present.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git tmux zsh jq net-tools iputils-ping \
+    xvfb libfuse2t64 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install pinned code-server standalone into /usr/local (hermes-webtop symlinks).
