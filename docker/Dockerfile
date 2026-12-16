@@ -1,7 +1,7 @@
 ARG CODE_SERVER_VERSION=4.150.0
 ARG TARGETARCH
 ARG NODE_VERSION=26.15.0
-ARG NINEROUTER_VERSION=0.6.2
+ARG NINEROUTER_VERSION=0.6.3
 ARG OMNIROUTE_VERSION
 ARG PI_VERSION
 ARG MNEMON_VERSION
@@ -36,22 +36,21 @@ COPY --from=node-bin --chown=abc:abc /usr/local/bin/node /usr/local/bin/
 COPY --from=node-bin --chown=abc:abc /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 
-# Pin 9router version (same style as CODE_SERVER_VERSION pin)
-ARG NINEROUTER_VERSION=0.6.2
 
 # Install tailscale
 RUN mkdir -p /var/run/tailscale /var/lib/tailscale && curl -fsSL https://tailscale.com/install.sh | sh && rm -rf /var/lib/apt/lists/*
 
 # Install pinned 9router
+# Remove this later ---
+RUN npm install -g "wreq-js@^3.2.0" "playwright-core@^1.62.1" 
+# Remove this later ---
+ARG NINEROUTER_VERSION
 RUN npm install -g 9router@${NINEROUTER_VERSION} && npm cache clean --force
 
 # Copy start scripts into /custom-cont-init.d
-COPY start-codeserver.sh /custom-cont-init.d/start-codeserver.sh
-COPY start-tailscale.sh /custom-cont-init.d/start-tailscale.sh
-COPY start-ninerouter.sh /custom-cont-init.d/start-ninerouter.sh
-COPY start-selfcheck.sh /custom-cont-init.d/start-selfcheck.sh
-COPY self-check.sh /custom-cont-init.d/self-check.sh
-RUN chmod +x /custom-cont-init.d/start-codeserver.sh /custom-cont-init.d/start-tailscale.sh /custom-cont-init.d/start-ninerouter.sh /custom-cont-init.d/start-selfcheck.sh
+COPY --chown=abc:abc *.sh /custom-cont-init.d
+COPY --chown=abc:abc *.json /custom-cont-init.d
+RUN chmod +x /custom-cont-init.d/start-*.sh
 
 # Move self-check out of the init dir so it never auto-runs as an init script
 # (hermes-webtop does the same): the boot report is launched by

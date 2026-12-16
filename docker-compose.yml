@@ -22,7 +22,7 @@ services:
       # Webtop GUI (browser desktop)
       - 3000:3000
       # 9Router LLM API
-      - 7352:7352
+      - 20188:7352
       # code-server IDE
       - 8888:8888
 
