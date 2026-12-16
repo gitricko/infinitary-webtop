@@ -50,7 +50,6 @@ RUN npm install -g 9router@${NINEROUTER_VERSION} && npm cache clean --force
 # Copy start scripts into /custom-cont-init.d
 COPY --chown=abc:abc *.sh /custom-cont-init.d
 COPY --chown=abc:abc *.json /custom-cont-init.d
-RUN chmod +x /custom-cont-init.d/start-*.sh
 
 # Move self-check out of the init dir so it never auto-runs as an init script
 # (hermes-webtop does the same): the boot report is launched by
