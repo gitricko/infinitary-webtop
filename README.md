@@ -73,3 +73,21 @@ Pull requests never push images.
 ## Ports and security
 
 `code-server` runs with `--auth none`, so treat port `8888` as development-only: do not expose it publicly, or put an authenticated reverse proxy in front of it.
+
+### Tailscale
+
+This image includes [Tailscale](https://tailscale.com/) for secure LAN access into the webtop container. Tailscale is started on container boot. If Tailscale is not logged in, the container will still boot successfully - a login hint will be printed, but the CI boot assertion on ports `3000`/`8888` will not fail. Log in with:
+
+```
+tailscale up
+```
+
+No host ports are mapped for Tailscale; it runs on the internal overlay network.
+
+### 9Router
+
+This image includes [9Router](https://github.com/decolua/9router) for free LLM API access through OpenCode model endpoints. 9Router is started on container boot on port `7352`. The default login password is `123456` and can be overridden via the `LOGIN_PASSWORD` environment variable (e.g., `-e LOGIN_PASSWORD=mysecret`). The `auto-fastest` model combo is configured using free `/oc/` models from `docker/9router-models.json`. Port `7352` is exposed on the host. No authentication is required after `requireLogin` and `requireApiKey` are disabled at boot.
+
+### code-server
+
+`code-server` runs with `--auth none`, so treat port `8888` as development-only: do not expose it publicly, or put an authenticated reverse proxy in front of it.
