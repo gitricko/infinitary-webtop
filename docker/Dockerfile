@@ -49,7 +49,14 @@ RUN npm install -g 9router@${NINEROUTER_VERSION} && npm cache clean --force
 COPY start-codeserver.sh /custom-cont-init.d/start-codeserver.sh
 COPY start-tailscale.sh /custom-cont-init.d/start-tailscale.sh
 COPY start-ninerouter.sh /custom-cont-init.d/start-ninerouter.sh
-RUN chmod +x /custom-cont-init.d/start-codeserver.sh /custom-cont-init.d/start-tailscale.sh /custom-cont-init.d/start-ninerouter.sh
+COPY start-selfcheck.sh /custom-cont-init.d/start-selfcheck.sh
+COPY self-check.sh /custom-cont-init.d/self-check.sh
+RUN chmod +x /custom-cont-init.d/start-codeserver.sh /custom-cont-init.d/start-tailscale.sh /custom-cont-init.d/start-ninerouter.sh /custom-cont-init.d/start-selfcheck.sh
+
+# Move self-check out of the init dir so it never auto-runs as an init script
+# (hermes-webtop does the same): the boot report is launched by
+# start-selfcheck.sh, CI re-runs it via `docker exec ... self-check`.
+RUN mv /custom-cont-init.d/self-check.sh /usr/local/bin/self-check && chmod +x /usr/local/bin/self-check
 
 # Default shell is zsh for root and abc.
 RUN usermod -s "$(command -v zsh)" root && usermod -s "$(command -v zsh)" abc

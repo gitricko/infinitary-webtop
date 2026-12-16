@@ -80,6 +80,22 @@ jobs:
             sleep 10
           done
 
+          # Run the self-check (it has its own port-polling loop for all
+          # services, including 9Router on 7352). Warnings (exit 1) pass in
+          # headless CI; a critical failure (exit 2) means a service is down
+          # and must fail the job. Mirror hermes-webtop: capture the status
+          # with set +e instead of letting the step die on it.
+          echo "=== Running boot-time self-check validation ==="
+          set +e
+          docker exec -u abc "$CONTAINER_NAME" self-check
+          SELF_CHECK_STATUS=$?
+          set -e
+          echo "Self-check exited with status: $SELF_CHECK_STATUS"
+          if [ "$SELF_CHECK_STATUS" -eq 2 ]; then
+            echo "FAIL: self-check reported critical failures; boot logs are collected below."
+            exit 1
+          fi
+
       # --- Collect boot logs (always: failures need post-mortem) ---
       - name: Collect boot logs
         if: always()
