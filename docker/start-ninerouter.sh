@@ -1,5 +1,6 @@
 #!/bin/bash
-source /custom-cont-init.d/common.sh || exit 1
+# No common.sh: hermes-webtop's helper was never ported to this image, and the
+# only function this script used (ensure_ownership) is inlined below.
 
 SRC="/custom-cont-init.d/9Router.desktop"
 
@@ -12,8 +13,10 @@ chown abc:abc -R /usr/local/bin/9router
 mkdir -p /config/.9router
 chown -R abc:abc /config/.9router
 
-# Ensure 9Router is owned by abc
-ensure_ownership "/usr/local/lib/node_modules/9router"
+# Ensure 9Router's install tree is owned by the user running this init script
+if [ -d /usr/local/lib/node_modules/9router ]; then
+    chown -R "$(id -un):$(id -gn)" /usr/local/lib/node_modules/9router
+fi
 
 # Start 9Router (persistent daemon — no restart loop needed)
 echo "[start-ninerouter] Starting 9Router..."

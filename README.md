@@ -64,7 +64,9 @@ Apt lists are stripped from the image to keep it small, so run `apt-get update` 
 
 ## CI and GHCR
 
-`.github/workflows/docker-publish.yml` builds the image on every PR and push to `main` that touches `docker/**` or the workflow file itself, boots the container, and fails unless `http://localhost:3000` answers HTTP 200.
+`.github/workflows/docker-publish.yml` builds the image on every PR and push to `main` that touches `docker/**` or the workflow file itself, boots the container, and waits until `http://localhost:3000` and `http://localhost:8888` answer HTTP 200.
+It then runs the container's `self-check`, which polls every service this image ships (Webtop `3000`, code-server `8888`, 9Router `7352`, plus a Tailscale and disk report) and fails the job only on a critical failure (exit code 2) - warnings, such as a logged-out Tailscale, pass.
+The same script also runs once at the end of container boot as a non-fatal report: it prints the health summary and its exit code to the container log but never blocks or fails boot.
 Boot logs are uploaded as a build artifact on every run.
 
 Pushes to `main` (and manual `workflow_dispatch` runs with `manual_push=yes`) additionally push multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/gitricko/infinitary-webtop` as `:latest` (or `:test` for manual runs) and `:<commit sha>`.
@@ -87,6 +89,7 @@ No host ports are mapped for Tailscale; it runs on the internal overlay network.
 ### 9Router
 
 This image includes [9Router](https://github.com/decolua/9router) for free LLM API access through OpenCode model endpoints. 9Router is started on container boot on port `7352`. The default login password is `123456` and can be overridden via the `LOGIN_PASSWORD` environment variable (e.g., `-e LOGIN_PASSWORD=mysecret`). The `auto-fastest` model combo is configured using free `/oc/` models from `docker/9router-models.json`. Port `7352` is exposed on the host. No authentication is required after `requireLogin` and `requireApiKey` are disabled at boot.
+If 9Router fails to start, the boot self-check reports it as a critical failure by probing `http://localhost:7352/api/health`, and CI fails the job.
 
 ### code-server
 
