@@ -51,6 +51,17 @@ make colima-start
 make colima-stop
 ```
 
+## Installing the Infinitary app
+
+The image bakes the Infinitary `.deb` hard dependencies (`xvfb`, `libfuse2t64`), so the install needs no `apt-get update` first:
+
+```
+docker cp infinitary-0.8.19-linux-amd64.deb infinitary-webtop:/tmp/
+docker exec infinitary-webtop apt-get install -y /tmp/infinitary-0.8.19-linux-amd64.deb
+```
+
+Apt lists are stripped from the image to keep it small, so run `apt-get update` inside the container before installing anything else.
+
 ## CI and GHCR
 
 `.github/workflows/docker-publish.yml` builds the image on every PR and push to `main` that touches `docker/**` or the workflow file itself, boots the container, and fails unless `http://localhost:3000` answers HTTP 200.

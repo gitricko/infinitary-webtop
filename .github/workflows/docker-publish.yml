@@ -62,16 +62,18 @@ jobs:
           # Start container like how it is used - DevProd Parity
           NO_LOGS=1 DOCKER_URI=infinitary-webtop:test make start
 
-          # Wait for the webtop GUI to serve, then assert HTTP 200 (a 404/500 fails).
-          echo "=== Waiting for Webtop to become healthy ==="
+          # Wait for the webtop GUI and code-server to serve, then assert HTTP 200
+          # on both (a 404/500 fails; a dead code-server fails the 8888 check).
+          echo "=== Waiting for Webtop and code-server to become healthy ==="
           for i in $(seq 1 120); do
-            CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:3000 | tr -d '[:space:]')
-            if [ "$CODE" = "200" ]; then
-              echo "Webtop responded HTTP $CODE after $((i * 10))s"
+            CODE3000=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:3000 | tr -d '[:space:]')
+            CODE8888=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:8888 | tr -d '[:space:]')
+            if [ "$CODE3000" = "200" ] && [ "$CODE8888" = "200" ]; then
+              echo "Webtop HTTP $CODE3000, code-server HTTP $CODE8888 after $((i * 10))s"
               break
             fi
             if [ "$i" -eq 120 ]; then
-              echo "ERROR: Webtop did not respond within $(($i * 10)) seconds - failing fast."
+              echo "ERROR: Webtop (HTTP $CODE3000) or code-server (HTTP $CODE8888) did not respond within $(($i * 10)) seconds - failing fast."
               docker logs --tail 80 "$CONTAINER_NAME" || true
               exit 1
             fi
