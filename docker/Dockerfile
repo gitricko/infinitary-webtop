@@ -21,10 +21,15 @@ RUN curl -fsSL https://code-server.dev/install.sh \
     ln -fs /usr/local/lib/code-server/bin/code-server /usr/local/bin/code && \
     rm -rf ~/.cache
 
-# Default shell is zsh for root and abc.
-RUN usermod -s "$(command -v zsh)" root && usermod -s "$(command -v zsh)" abc
-
 # Pin 9router version (same style as CODE_SERVER_VERSION pin)
+FROM node:${NODE_VERSION:-26.15.0}-slim AS node-bin
+
+# Copy Node.js binaries and libraries from node-bin stage
+COPY --from=node-bin --chown=abc:abc /usr/local/bin/node /usr/local/bin/
+COPY --from=node-bin --chown=abc:abc /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+
+# Pin 9router version
 ARG NINEROUTER_VERSION=0.6.2
 
 # Install tailscale
@@ -38,5 +43,8 @@ COPY start-codeserver.sh /custom-cont-init.d/start-codeserver.sh
 COPY start-tailscale.sh /custom-cont-init.d/start-tailscale.sh
 COPY start-ninerouter.sh /custom-cont-init.d/start-ninerouter.sh
 RUN chmod +x /custom-cont-init.d/start-codeserver.sh /custom-cont-init.d/start-tailscale.sh /custom-cont-init.d/start-ninerouter.sh
+
+# Default shell is zsh for root and abc.
+RUN usermod -s "$(command -v zsh)" root && usermod -s "$(command -v zsh)" abc
 
 EXPOSE 3000 8888
