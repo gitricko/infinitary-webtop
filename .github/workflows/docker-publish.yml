@@ -116,6 +116,42 @@ jobs:
           docker exec "$CONTAINER_NAME" bash -c \
             'timeout 5 bash -c "exec 3<>/dev/tcp/localhost/22; IFS= read -r -t 3 line <&3; printf \"%s\" \"\$line\"" | grep -q "^SSH-"'
 
+          # ── BOOT-PATH gate: the boot log itself must show a healthy boot ──
+          # End-state probes above can pass even when the boot path was broken
+          # (CI run 50098951417: self-check.sh ran as an init script, blocked
+          # every service for 600s, then reported FAILED and exited 2 - and the
+          # job still went green because the end state was healthy). Assert on
+          # what the lsio init actually printed while booting:
+          #   1. every custom-init script exited 0 (no init script fails boot);
+          #   2. self-check.sh is NOT executed by the init at all (it lives at
+          #      /usr/local/bin/self-check; running it there blocks boot behind
+          #      a dead 600s port poll);
+          #   3. the init sequence completed ("[ls.io-init] done.").
+          echo "=== Auditing boot log (init-script exits, boot ordering) ==="
+          BOOT_LOG=/tmp/boot-log.txt
+          docker logs "$CONTAINER_NAME" > "$BOOT_LOG" 2>&1 || true
+
+          # 1. No custom-init script may exit nonzero.
+          BAD_INIT=$(grep -E '\[custom-init\] .*: exited [1-9]' "$BOOT_LOG" || true)
+          if [ -n "$BAD_INIT" ]; then
+            echo "ERROR: init script(s) exited nonzero during boot:"
+            echo "$BAD_INIT"
+            exit 1
+          fi
+
+          # 2. self-check must never run as a boot init script.
+          if grep -q '\[custom-init\] self-check' "$BOOT_LOG"; then
+            echo "ERROR: self-check.sh ran as a boot init script - it must live only at /usr/local/bin/self-check and be run post-boot (see docker/Dockerfile)."
+            exit 1
+          fi
+
+          # 3. The init sequence must complete.
+          if ! grep -q '\[ls.io-init\] done.' "$BOOT_LOG"; then
+            echo "ERROR: boot did not complete - '[ls.io-init] done.' never printed."
+            exit 1
+          fi
+          echo "Boot log audit passed: all init scripts exited 0, self-check not in the init path, init completed."
+
           # Run the self-check (it has its own port-polling loop for all
           # services, including 9Router on 7352, OmniRoute on 20128 and sshd on
           # 22, plus the SSH auth-state invariant). Warnings (exit 1) pass in
@@ -143,8 +179,24 @@ jobs:
           # Docker compose startup (strip ANSI)
           docker compose logs --no-color > /tmp/boot-logs/docker-compose.log 2>&1 || true
 
+          # Full container boot log: this is what the boot-path audit reads and
+          # what a post-merge validator inspects (init-script exits, service
+          # start ordering, health sections). Keep it even when the container
+          # is gone.
+          docker logs "$CONTAINER_NAME" > /tmp/boot-logs/container-boot.log 2>&1 || true
+
           # Service logs written to /tmp inside the container (code-server, etc.)
-          docker exec "$CONTAINER_NAME" sh -c 'cd /tmp && ls *.log 2>/dev/null && tar cf - *.log' 2>/dev/null | tar xf - -C /tmp/boot-logs/ || true
+          # tar -cf - always produces a valid archive; the guard below only
+          # skips the extract when there is nothing to copy (a bare `ls && tar`
+          # pipe feeds ls's plain output into tar and corrupts the archive).
+          if docker exec "$CONTAINER_NAME" sh -c 'ls /tmp/*.log >/dev/null 2>&1'; then
+            docker exec "$CONTAINER_NAME" sh -c 'cd /tmp && tar cf - *.log' 2>/dev/null | tar xf - -C /tmp/boot-logs/ || true
+          fi
+
+          # Print the boot-relevant lines into the job log too, so a reviewer
+          # sees the init sequence without downloading the artifact.
+          echo "=== Boot log excerpt: custom-init sequence ==="
+          grep -E '\[custom-init\]|\[ls.io-init\]|exited|Traceback' /tmp/boot-logs/container-boot.log 2>/dev/null | head -80 || true
 
           ls -la /tmp/boot-logs/
 

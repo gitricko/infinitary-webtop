@@ -106,12 +106,30 @@ Apt lists are stripped from the image to keep it small, so run `apt-get update` 
 ## CI and GHCR
 
 `.github/workflows/docker-publish.yml` builds the image on every PR and push to `main` that touches `docker/**` or the workflow file itself, boots the container, and waits until `http://localhost:3000` and `http://localhost:8888` answer HTTP 200.
-It then asserts OmniRoute's health endpoint (`:20128/healthz`), verifies oh-my-zsh installed for the `abc` user, and runs the container's `self-check`, which polls every service this image ships (Webtop `3000`, code-server `8888`, 9Router `7352`, OmniRoute `20128`, sshd `22`, plus model lists, a Tailscale report, and a disk report) and fails the job only on a critical failure (exit code 2) — warnings, such as a logged-out Tailscale, pass.
-The same script also runs once at the end of container boot as a non-fatal report: it prints the health summary and its exit code to the container log but never blocks or fails boot.
-Boot logs are uploaded as a build artifact on every run.
+It then asserts OmniRoute's health endpoint (`:20128/healthz`), verifies oh-my-zsh installed for the `abc` user and sshd on `:22`, **audits the boot log itself** (every `[custom-init]` script exited 0, `self-check` never ran in the init path, `[ls.io-init] done.` printed), and runs the container's `self-check`, which polls every service this image ships (Webtop `3000`, code-server `8888`, 9Router `7352`, OmniRoute `20128`, sshd `22`, plus model lists, a Tailscale report, and a disk report) and fails the job only on a critical failure (exit code 2) — warnings, such as a logged-out Tailscale, pass.
+`self-check` never runs during boot itself — it is a post-boot diagnostic only. See [CI boot validation (post-mortem)](#-ci-boot-validation-post-mortem) for why the boot-log audit exists.
+Boot logs (full container boot log, compose log, service logs) are uploaded as a build artifact on every run.
 
 Pushes to `main` (and manual `workflow_dispatch` runs with `manual_push=yes`) additionally push multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/gitricko/infinitary-webtop` as `:latest` (or `:test` for manual runs) and `:<commit sha>`.
 Pull requests never push images.
+
+## 🔥 CI boot validation (post-mortem)
+
+**The failure class this prevents:** a green CI run whose container never actually booted correctly. On 2026-12-17 (CI run 50098951417) the image was broken on every host boot while CI passed, for three compounding reasons:
+
+1. **Boot-time init ordering.** The lsio base image runs *every* `*.sh` in `/custom-cont-init.d/` at boot, in filename-alphabetical order. `self-check.sh` was copied into that directory (the Dockerfile's `COPY *.sh` glob matched it in addition to the separate copy at `/usr/local/bin/self-check`). Alphabetically `self-check.sh` sorts before `start-*.sh`, so its 600s port-poll ran first, found no services up yet, printed `FAILED — 1 critical`, exited 2, and held every real service start behind that dead wait (~11 minutes of boot time).
+2. **A boot script that crashes.** `sync-9router-models.sh` is a host-side maintenance tool, but it matched `*.sh` and was copied into the init dir, where it died every boot with `FileNotFoundError: docker/9router-models.json` (a repo-relative path that does not exist inside the image).
+3. **End-state-only checks.** CI probed the ports *after* the boot scripts eventually finished, so by assertion time everything was healthy and the broken boot path left no failing signal. The job log even contained the boot-time self-check's `FAILED` report and passed anyway.
+
+hermes-webtop (the source this repo mirrors) never had this problem because its Dockerfile copies `self-check.sh` out of the init path (`RUN mv /custom-cont-init.d/self-check.sh /usr/local/bin/self-check`) and its init dir contains only `start-*.sh` boot scripts that background their services (`nohup ... &`) instead of blocking each other.
+
+**The fix, and the gate that keeps it fixed** (all in `.github/workflows/docker-publish.yml`):
+
+- The Dockerfile copies **only `start-*.sh` + `*.json`** into `/custom-cont-init.d`; `self-check` ships solely as `/usr/local/bin/self-check`. The sync tool moved to `scripts/`, outside the image's boot path entirely.
+- After boot, CI **audits the boot log itself**, not just the end state: every `[custom-init]` script must have `exited 0`, `self-check` must never appear in the `[custom-init]` sequence, and `[ls.io-init] done.` must be present. Any violation fails the job.
+- CI still runs `self-check` post-boot and fails on exit 2, waits on a bounded timer for ports 3000/8888/20128, and uploads the full boot log (`container-boot.log`, `docker-compose.log`, service `/tmp/*.log`) as the `boot-logs-<run_id>` artifact on every run — success or failure. A reviewer (or the supervising agent) validating a PR downloads that artifact and checks the boot sequence printed correctly.
+
+**Never regress to:** copying every `*.sh` into `/custom-cont-init.d`; putting any long-polling or diagnostic script in the init dir; or declaring the boot healthy based only on post-boot port probes. The boot log audit is the gate — if it is ever removed or softened, this failure class returns silently.
 
 ## Ports and security
 
@@ -210,7 +228,7 @@ Pinned versions live only in `docker/Dockerfile` ARGs. To check them against ups
 ```bash
 make check-deps       # report: which pins have updates available
 make check-deps-fix   # rewrite the Dockerfile ARGs + README badges
-bash docker/sync-9router-models.sh --check   # 9Router free-model list vs upstream
+bash scripts/sync-9router-models.sh --check   # 9Router free-model list vs upstream
 ```
 
 `.github/dependabot.yml` opens weekly PRs for Dockerfile base updates and GitHub Actions.

@@ -21,8 +21,10 @@
 #   1 — warnings only (e.g. Tailscale not logged in, disk above threshold)
 #   2 — critical failure (a service is down)
 #
-# Run at boot by start-selfcheck.sh as a NON-FATAL report (the init flow never
-# exits on its status); CI re-runs it and fails only on exit code 2.
+# NOT a boot init script: it lives at /usr/local/bin/self-check (outside
+# /custom-cont-init.d) precisely so the lsio init never runs it - a 600s port
+# poll in the init dir blocks every start-*.sh behind a dead wait. CI re-runs
+# it post-boot as the boot gate and fails the job only on exit code 2.
 
 set -euo pipefail
 
@@ -36,7 +38,15 @@ CRITICAL_SERVICES="${INFINITARY_WEBTOP_CRITICAL_SERVICES:-3000 8888 7352 20128 2
 SERVICE_NAMES=([3000]="WebTop" [8888]="CodeServer" [7352]="9Router"
               [20128]="OmniRoute" [22]="SSH")
 
-REPORT_FILE="/tmp/health-report.json"
+# Report path: default under /tmp, overridable via HEALTH_REPORT_FILE. CI runs
+# this as user abc, and /tmp/health-report.json can be a root-owned leftover
+# from an earlier run - a fixed path then dies on "Permission denied" (seen in
+# CI run 50098951417). Fall back to a per-user path when the default is not
+# writable, and never let report-writing change the exit status.
+REPORT_FILE="${HEALTH_REPORT_FILE:-/tmp/health-report.json}"
+if ! ( : >> "$REPORT_FILE" ) 2>/dev/null; then
+  REPORT_FILE="/tmp/health-report.$(id -u).json"
+fi
 
 # Colours (disabled if stderr is not a terminal, e.g. CI)
 if [ -t 2 ]; then

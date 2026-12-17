@@ -61,14 +61,25 @@ RUN npm install -g omniroute@${OMNIROUTE_VERSION} && \
     npm cache clean --force && \
     mkdir -p /usr/local/lib/node_modules/omniroute/app/logs/application
 
-# Start desktop launchers and bootstrap scripts automatically when the desktop loads
+# Start desktop launchers and bootstrap scripts automatically when the desktop loads.
+# Copy ONLY the start-*.sh boot scripts into the init dir: the lsio init runs
+# every *.sh in /custom-cont-init.d in filename-alphabetical order, so a helper
+# or diagnostic that lives there runs at boot too. sync-9router-models.sh is a
+# host-side maintenance tool (README "Dependency hygiene"), and self-check.sh is
+# a post-boot diagnostic - neither belongs in the boot path. hermes-webtop
+# avoids this exact class of bug with `RUN mv self-check.sh /usr/local/bin`;
+# copying narrowly is the same guarantee stated once, at the source.
 RUN mkdir -p /custom-cont-init.d
-COPY --chown=abc:abc *.sh /custom-cont-init.d
+COPY --chown=abc:abc common.sh /custom-cont-init.d/
+COPY --chown=abc:abc start-*.sh /custom-cont-init.d
 COPY --chown=abc:abc *.json /custom-cont-init.d
 
-# Move self-check out of the init dir so it never auto-runs as an init script
-# (hermes-webtop does the same): the boot report is launched by
+# self-check ships as `self-check` OUTSIDE the init dir (hermes-webtop Dockerfile
+# does the same): CI re-runs it post-boot as the boot gate, and nothing at boot
+# may block on it. Never add it back to /custom-cont-init.d - a 600s port poll
+# there delays every service start behind a dead wait.
 COPY --chown=abc:abc self-check.sh /usr/local/bin/self-check
+RUN chmod 0755 /usr/local/bin/self-check
 
 # Default shell is zsh for root and abc.
 RUN usermod -s "$(command -v zsh)" root && usermod -s "$(command -v zsh)" abc
