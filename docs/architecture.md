@@ -1,0 +1,134 @@
+# Infinitary-Webtop Architecture
+
+Infinitary-webtop is a self-contained Docker container that gives you a full Linux desktop with code-server and multi-provider LLM routing — all accessible from your browser. It's the runtime shell the Infinitary app is built into.
+
+All URIs are explicitly configured without password protection. This is by design: the author expects the container to be run behind a reverse proxy (or GitHub auth via Codespaces) and/or use Tailscale for secure access.
+
+## Architecture Diagram
+
+```mermaid
+flowchart TB
+    subgraph External["🌐 Outside Container"]
+        Browser[🖥️ User Browser]
+        LLMProvider[☁️ LLM Provider<br/>External API]
+    end
+
+    subgraph Frontend["🎨 Frontend Layer — Browser Accessible"]
+        CodeServer[Code-Server<br/>VS Code in Browser<br/>:8888]
+        WebTop[WebTop GUI<br/>KasmVNC Desktop<br/>:3000]
+        OmniRouteDash[OmniRoute Dashboard<br/>Web UI · Model Router<br/>:20128]
+        9RouterDash[9Router Dashboard<br/>Web UI · Free Proxy<br/>:7352]
+    end
+
+    subgraph AI["🧠 AI / Model Layer — LLM Backends"]
+        OmniRouteAPI[OmniRoute API<br/>LLM Router · Auto-Failover<br/>:20128]
+        9RouterProxy[9Router Proxy<br/>Free-Tier LLM Proxy<br/>:7352]
+    end
+
+    subgraph Infra["🏗️ Infrastructure — Networking, Persistence, Probes"]
+        SSHD[SSHD<br/>:22 → host :2222]
+        Tailscale[Tailscale<br/>VPN · Userspace Mode]
+        DockerVol[📦 Docker Volume<br/>/config · Persistent]
+        DockerNet[🌐 Docker Network<br/>Bridge · Internal]
+        SelfCheck[🩺 Self-Check<br/>Health Probes]
+    end
+
+    %% Browser access
+    Browser -- "HTTPS" --> Frontend
+
+    %% Dashboard ↔ API internal arrows
+    OmniRouteDash -.->|"Dashboard ↔ API"| OmniRouteAPI
+    9RouterDash -.->|"Dashboard ↔ Proxy"| 9RouterProxy
+
+    %% AI → External
+    OmniRouteAPI -- "Configured providers" --> LLMProvider
+    9RouterProxy -.-> LLMProvider
+
+    %% Infra
+    SSHD -.-> Browser
+    Tailscale -.-> Browser
+    DockerVol -.- OmniRouteAPI
+    DockerNet -.- OmniRouteAPI
+    SelfCheck -.- OmniRouteAPI
+
+    %% Styling
+    classDef frontend fill:#e0f7fa,stroke:#00acc1,color:#006064
+    classDef ai fill:#fff3e0,stroke:#fb8c00,color:#e65100
+    classDef infra fill:#eceff1,stroke:#78909c,color:#37474f
+    classDef external fill:#f3e5f5,stroke:#ab47bc,color:#4a148c
+
+    class CodeServer,WebTop,OmniRouteDash,9RouterDash frontend
+    class OmniRouteAPI,9RouterProxy ai
+    class SSHD,Tailscale,DockerVol,DockerNet,SelfCheck infra
+    class Browser,LLMProvider external
+```
+
+## Components
+
+### 🎨 WebTop GUI — Port 3000
+
+Provides a full Ubuntu MATE desktop environment inside your browser using KasmVNC. Started by the base `lscr.io/linuxserver/webtop` image's ENTRYPOINT; always running while the container is up.
+
+### 📝 Code-Server — Port 8888
+
+VS Code in your browser, installed pinned (`CODE_SERVER_VERSION`) and started by `docker/start-codeserver.sh` with `--auth none --bind-addr 0.0.0.0:8888`. Deliberately a blank scaffold: no agent extensions are preinstalled. Keep the port private (see SECURITY).
+
+### 🚦 OmniRoute API/Dashboard — Port 20128
+
+The primary multi-provider LLM router with auto-failover. Installed pinned (`OMNIROUTE_VERSION`) from npm, launched by `docker/start-omniroute.sh` as a flock-guarded supervisor loop running `omniroute serve --no-open --log` (restarts with bounded backoff; single instance per container). On first boot (no `/config/.omniroute/storage.sqlite`) the script waits for `/healthz`, disables the login requirement, and creates the `auto-fastest` combo. Redis is disabled (`REDIS_URL=''`). The database lives on the persistent volume.
+
+### 📊 9Router Proxy/Dashboard — Port 7352
+
+A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINEROUTER_VERSION`) from npm, started by `docker/start-ninerouter.sh`, which polls `/api/health`, logs in, disables `requireLogin`/`requireApiKey`, recreates the `auto-fastest` combo from `docker/9router-models.json` (free `oc/` models), and runs a one-shot chat smoke test. Global `wreq-js`/`playwright-core` packages ship alongside (temporary, marked "Remove this later" in the Dockerfile).
+
+### 🔑 SSHD — Port 22 (host 2222)
+
+OpenSSH server provisioned at boot by `docker/start-sshd.sh`: host keys, authorized_keys, and the password state all live on the persistent volume, and the script derives one auth state per boot and forces `sshd_config` + `/etc/shadow` to agree with it. See [SECURITY.md](../SECURITY.md) for the full invariant.
+
+### 🔒 Tailscale
+
+Zero-config VPN for secure remote access. Started by `docker/start-tailscale.sh` in userspace mode with statedir at `/config/.tailscale`. Not auto-logged-in — run `tailscale up` manually when needed; boot does not require it.
+
+### 🐚 Shell
+
+zsh is the default shell for `root` and `abc`. `docker/start-ohmyzsh.sh` installs oh-my-zsh on first boot and keeps `~/.local/bin` on PATH.
+
+### 🩺 Self-Check — /usr/local/bin/self-check
+
+Boot-time health diagnostic. Probes the service ports (WebTop `:3000`, CodeServer `:8888`, 9Router `:7352`, OmniRoute `:20128`, sshd `:22`), the SSH auth-state invariant, both routers' model lists, Tailscale login state, and disk usage. Exit codes: `0` all ok, `1` warnings only, `2` critical failure. Runs at the end of boot as a non-fatal report and is re-run by CI, which fails only on exit `2`.
+
+### 💾 Docker Volume — /config
+
+A named Docker volume (`infinitary-webtop-config`) mounted at `/config` that persists everything: OmniRoute's SQLite store, 9Router state, SSH host keys and password hash, Tailscale state, shell config, and user files. Back it up with `make backup` / restore with `make restore`.
+
+## Boot Sequence
+
+The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-alphabetical order (plus `common.sh` helpers):
+
+1. `common.sh` — helper functions (`sync_desktop_file`, `ensure_ownership`)
+2. `start-ohmyzsh.sh` — oh-my-zsh install + PATH wiring
+3. `start-omniroute.sh` — OmniRoute supervisor + first-boot initialization
+4. `start-codeserver.sh` — code-server on :8888
+5. `start-ninerouter.sh` — 9Router on :7352 + combo + smoke test
+6. `start-sshd.sh` — sshd on :22 (host :2222)
+7. `start-tailscale.sh` — Tailscale (login is manual)
+
+`self-check.sh` is copied to `/usr/local/bin/self-check` so it never auto-runs as an init script.
+
+## Port Map
+
+| Port | Service | What It Does | Exposed on host? |
+|------|---------|-------------|----------|
+| 3000 | **WebTop GUI** | Ubuntu MATE desktop in browser via KasmVNC | ✅ Yes |
+| 8888 | **Code-Server** | VS Code in browser (blank scaffold) | ✅ Yes |
+| 20128 | **OmniRoute API/Dashboard** | Primary LLM router, auto-failover | ✅ Yes |
+| 7352 | **9Router API/Dashboard** | Free-tier LLM proxy | ✅ Yes |
+| 22 → 2222 | **SSHD** | SSH access (tailnet/LAN) | ✅ Yes (as 2222) |
+| — | **Tailscale** | Overlay-network VPN | ❌ Internal |
+
+## Tooling
+
+- `scripts/check-deps.sh` — compares Dockerfile ARG pins against upstream registries; `--fix` bumps them and re-syncs README badges (`scripts/sync-badges.sh`).
+- `scripts/omniroute-nvidia-scan.py` — token-free NVIDIA Build / OmniRoute qualifying-model scanner; reads OmniRoute's SQLite credential store and cross-checks the NVIDIA catalog. Suitable as a cron/CI gate.
+- `docker/sync-9router-models.sh` — syncs `docker/9router-models.json` from the live upstream free-model list.
+- `.github/dependabot.yml` — weekly Dockerfile + GitHub Actions update PRs.

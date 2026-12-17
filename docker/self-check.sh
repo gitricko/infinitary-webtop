@@ -4,14 +4,17 @@
 # Adapted from hermes-webtop's docker/self-check.sh: same report shape
 # (colored human report, section/_ok/_warn/_fail helpers, JSON summary),
 # same exit codes, checks reduced to what this image actually ships
-# (Webtop, CodeServer, 9Router, Tailscale, disk).
+# (Webtop, CodeServer, 9Router, OmniRoute, SSH, Tailscale, disk).
 #
 # Behavioural env vars (thresholds only):
 #   INFINITARY_WEBTOP_SKIP_CHECKS      — comma-separated check names to skip
-#     (services, tailscale, disk)
+#     (services, tailscale, disk — `services` also skips the SSH auth-state
+#     invariant, which is enforced in the Services section next to the :22 probe)
 #   INFINITARY_WEBTOP_DISK_WARN_PCT    — disk % threshold for warning (default: 85)
 #   INFINITARY_WEBTOP_CRITICAL_SERVICES — space-separated ports whose failure →
-#     exit 2 (default: 3000 8888 7352)
+#     exit 2 (default: 3000 8888 7352 20128 22 — includes sshd on :22).
+#     Drop 22 from the list to opt out of the sshd check in environments where
+#     sshd provisioning was intentionally skipped.
 #
 # Exit codes:
 #   0 — all checks passed
@@ -26,11 +29,12 @@ set -euo pipefail
 # ── Config ──────────────────────────────────────────────────────────────────
 SKIP_CHECKS="${INFINITARY_WEBTOP_SKIP_CHECKS:-}"
 DISK_WARN_PCT="${INFINITARY_WEBTOP_DISK_WARN_PCT:-85}"
-CRITICAL_SERVICES="${INFINITARY_WEBTOP_CRITICAL_SERVICES:-3000 8888 7352}"
+CRITICAL_SERVICES="${INFINITARY_WEBTOP_CRITICAL_SERVICES:-3000 8888 7352 20128 22}"
 
 # Port → display-name table for the Services probe. Add a port here and to
 # CRITICAL_SERVICES above and it is probed on the shared budget automatically.
-SERVICE_NAMES=([3000]="WebTop" [8888]="CodeServer" [7352]="9Router")
+SERVICE_NAMES=([3000]="WebTop" [8888]="CodeServer" [7352]="9Router"
+              [20128]="OmniRoute" [22]="SSH")
 
 REPORT_FILE="/tmp/health-report.json"
 
@@ -129,6 +133,23 @@ if ! should_skip "services"; then
         continue
       fi
 
+      # sshd (:22) is not HTTP — probe it with a TCP connect + banner read
+      # instead of an HTTP status code.
+      if [ "$PORT" = "22" ]; then
+        SSH_BANNER=$(timeout 5 bash -c "exec 3<>/dev/tcp/localhost/$PORT; IFS= read -r -t 3 line <&3; printf '%s' \"\$line\"" 2>/dev/null || true)
+        case "$SSH_BANNER" in
+          SSH-*)
+            echo "  $NAME (:$PORT) — ✅ accepting connections (${ELAPSED}s)"
+            RESPONDED[$PORT]="true"
+            ;;
+          *)
+            # no reply within the budget, or a non-SSH answer — keep polling
+            echo "  $NAME (:$PORT) — ⚠️ no SSH banner (${ELAPSED}s) — waiting..."
+            ;;
+        esac
+        continue
+      fi
+
       # 9Router is probed on its health endpoint; the others on their root URL.
       if [ "$PORT" = "7352" ]; then
         PROBE_URL="http://localhost:${PORT}/api/health"
@@ -178,6 +199,179 @@ if ! should_skip "services"; then
     _fail "Services Ports" "failed to respond within ${PORT_POLL_TIMEOUT}s"
     json_add "services" "fail" "ports did not respond within ${PORT_POLL_TIMEOUT}s" "{}"
   fi
+
+  # ── SSH auth-state invariant (regression guard, ported from hermes-webtop) ──
+  # start-sshd.sh derives ONE password state from the hash file and makes the
+  # two artifacts sshd actually consults agree with it. Both artifacts stay
+  # silent in every other probe in this file — so a regression in either would
+  # otherwise reach production unnoticed:
+  #
+  #   * an AuthenticationMethods line back in the PASSWORD config. sshd reads
+  #     a comma list as SEQUENTIAL ("publickey AND password"): BOTH factors
+  #     would become required and a key-less device could no longer log in.
+  #     The password state therefore ships with NO AuthenticationMethods line.
+  #   * /etc/shadow disagreeing with the hash file. /etc/shadow is
+  #     writable-layer state, so a password applied on an earlier boot
+  #     survives an image flash; a hash removal must force the field to `*`.
+  #
+  # Derived from the same sources start-sshd.sh uses: the hash file on the
+  # persistent volume, the config sshd reads at startup, the shadow record it
+  # reads at auth time. root-only paths are read through `sudo -n`; when
+  # neither works the check degrades to a WARNING, never to a silent pass.
+  SSHD_AUTH_CFG="/etc/ssh/sshd_config"
+  SSHD_AUTH_HASH_FILE="/config/.ssh-host/abc.passwd"
+
+  _ssh_auth_rootcat() {   # cat a root-only file, escalating only when needed
+    local f="$1"
+    if [ -r "$f" ]; then cat "$f" 2>/dev/null; return 0; fi
+    command -v sudo >/dev/null 2>&1 || return 1
+    sudo -n cat "$f" 2>/dev/null
+  }
+
+  if [ -f "$SSHD_AUTH_CFG" ]; then
+    # Read the two root-owned/root-only sources and record HOW each read went.
+    # `|| VAR=$?` (not bare `|| true`) so a failed escalation read is
+    # distinguishable from a successful read of an EMPTY file - the two must not
+    # be conflated, and the script runs under `set -euo pipefail`, where a bare
+    # `VAR=$(cmd)` returning non-zero would abort the whole report.
+    AUTH_CFG_RC=0
+    AUTH_CFG_TEXT="$(_ssh_auth_rootcat "$SSHD_AUTH_CFG")" || AUTH_CFG_RC=$?
+
+    # Hash-file state, using the SAME emptiness semantics start-sshd.sh applies:
+    # a missing OR whitespace-only file means "no password" (key-only), and both
+    # are legitimately different from "present but unreadable".
+    AUTH_HASH=""
+    AUTH_HASHFILE_STATE="absent"
+    if [ -f "$SSHD_AUTH_HASH_FILE" ]; then
+      AUTH_HASHFILE_RC=0
+      AUTH_HASHFILE_RAW="$(_ssh_auth_rootcat "$SSHD_AUTH_HASH_FILE")" || AUTH_HASHFILE_RC=$?
+      if [ "$AUTH_HASHFILE_RC" -ne 0 ]; then
+        AUTH_HASHFILE_STATE="unreadable"
+      else
+        AUTH_HASH="$(printf '%s' "$AUTH_HASHFILE_RAW" | tr -d '[:space:]')"
+        if [ -n "$AUTH_HASH" ]; then
+          AUTH_HASHFILE_STATE="hash"
+        else
+          AUTH_HASHFILE_STATE="empty"
+        fi
+      fi
+    fi
+
+    # AuthenticationMethods lines that are NOT comments: a leading '#' makes it
+    # a comment, and the password state's "# no AuthenticationMethods line: ..."
+    # marker must not count as the directive itself. -i because sshd accepts
+    # keyword names without regard to case, so a lower-cased directive must
+    # still be counted.
+    AUTH_CFG_METHODS="$(printf '%s\n' "$AUTH_CFG_TEXT" | grep -ciE '^[[:space:]]*AuthenticationMethods' || true)"
+    [ -n "$AUTH_CFG_METHODS" ] || AUTH_CFG_METHODS=0
+    # `|| AUTH_SHADOW_FIELD=""` (not a bare assignment): `sudo -n` exits non-zero
+    # when the caller may not escalate without a password, which under
+    # `set -euo pipefail` would abort the entire report before either warning
+    # branch. A failed read must degrade to "unverified", never kill the report.
+    AUTH_SHADOW_FIELD=""
+    if command -v sudo >/dev/null 2>&1; then
+      AUTH_SHADOW_FIELD="$(sudo -n sh -c 'getent shadow abc' 2>/dev/null | tail -1 | cut -d: -f2)" \
+        || AUTH_SHADOW_FIELD=""
+    fi
+
+    if [ "$AUTH_CFG_RC" -ne 0 ] || [ -z "$AUTH_CFG_TEXT" ]; then
+      _warn "Auth State" "cannot read ${SSHD_AUTH_CFG} as $(id -un); SSH auth invariant NOT verified"
+      json_add "ssh-auth" "warn" "sshd_config unreadable; auth invariant not verified" "{}"
+    elif [ "$AUTH_HASHFILE_STATE" = "unreadable" ]; then
+      _warn "Auth State" "${SSHD_AUTH_HASH_FILE} exists but is not readable as $(id -un); SSH auth invariant NOT verified"
+      json_add "ssh-auth" "warn" "password hash file unreadable; auth invariant not verified" "{}"
+    elif [ "$AUTH_HASHFILE_STATE" = "hash" ]; then
+      # PASSWORD enforced for this boot. AuthenticationMethods must be ABSENT:
+      # with it, a comma list would turn key+password into key AND password.
+      if [ "$AUTH_CFG_METHODS" -eq 0 ] \
+         && printf '%s\n' "$AUTH_CFG_TEXT" | grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+yes'; then
+        _ok "Auth State" "password enforced: PasswordAuthentication yes, NO AuthenticationMethods line"
+        json_add "ssh-auth" "ok" "password state: PasswordAuthentication yes and no AuthenticationMethods line" "{\"state\":\"password\"}"
+      else
+        _fail "Auth State" "password state (hash file present) but sshd_config is not key-agnostic: ${AUTH_CFG_METHODS} AuthenticationMethods line(s)/PasswordAuthentication != yes — a sequential 'publickey,password' list demands BOTH factors"
+        json_add "ssh-auth" "fail" "sshd_config contradicts the password state" "{\"state\":\"password\",\"auth_methods_lines\":${AUTH_CFG_METHODS}}"
+      fi
+      # Hash-file vs shadow consistency: the hash that actually authenticates
+      # must be the one persisted on the volume, not a stale or mangled one.
+      if [ -z "$AUTH_SHADOW_FIELD" ]; then
+        _warn "Auth Shadow" "cannot read /etc/shadow for abc; hash-file/shadow consistency NOT verified"
+        json_add "ssh-auth-shadow" "warn" "shadow unreadable; consistency not verified" "{\"state\":\"password\"}"
+      elif [ "$AUTH_SHADOW_FIELD" = "$AUTH_HASH" ]; then
+        _ok "Auth Shadow" "shadow hash matches ${SSHD_AUTH_HASH_FILE}"
+        json_add "ssh-auth-shadow" "ok" "shadow hash matches the hash file" "{\"state\":\"password\"}"
+      else
+        _fail "Auth Shadow" "shadow hash differs from ${SSHD_AUTH_HASH_FILE} (stale, mangled or empty) — the authenticating hash is not the one on the volume"
+        json_add "ssh-auth-shadow" "fail" "shadow hash diverges from the hash file" "{\"state\":\"password\"}"
+      fi
+    else
+      # KEY-ONLY enforced: no hash (absent or empty), so publickey is the only
+      # method the config may permit.
+      if [ "$AUTH_HASHFILE_STATE" = "empty" ]; then
+        echo "   (note: ${SSHD_AUTH_HASH_FILE} is present but empty — treated as key-only, as start-sshd.sh does)"
+      fi
+      if [ "$AUTH_CFG_METHODS" -eq 1 ] \
+         && printf '%s\n' "$AUTH_CFG_TEXT" | grep -qiE '^[[:space:]]*AuthenticationMethods[[:space:]]+publickey([[:space:]]|$)' \
+         && printf '%s\n' "$AUTH_CFG_TEXT" | grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no'; then
+        _ok "Auth State" "key-only enforced: AuthenticationMethods publickey + PasswordAuthentication no"
+        json_add "ssh-auth" "ok" "key-only state: AuthenticationMethods publickey and PasswordAuthentication no" "{\"state\":\"keyonly\"}"
+      else
+        _fail "Auth State" "key-only state (no hash file) but sshd_config is inconsistent: expected AuthenticationMethods publickey + PasswordAuthentication no, found ${AUTH_CFG_METHODS} AuthenticationMethods line(s)"
+        json_add "ssh-auth" "fail" "sshd_config contradicts the key-only state" "{\"state\":\"keyonly\",\"auth_methods_lines\":${AUTH_CFG_METHODS}}"
+      fi
+      # The shadow field must be the never-matching marker, so a password
+      # applied on an earlier boot cannot authenticate over any path.
+      if [ -z "$AUTH_SHADOW_FIELD" ]; then
+        _warn "Auth Shadow" "cannot read /etc/shadow for abc; key-only lock NOT verified"
+        json_add "ssh-auth-shadow" "warn" "shadow unreadable; key-only lock not verified" "{\"state\":\"keyonly\"}"
+      elif [ "$AUTH_SHADOW_FIELD" = "*" ]; then
+        _ok "Auth Shadow" "shadow hash field is '*' (no password can authenticate)"
+        json_add "ssh-auth-shadow" "ok" "shadow hash field is '*'" "{\"state\":\"keyonly\"}"
+      else
+        _fail "Auth Shadow" "key-only state but the shadow hash field is not '*' — a password from an earlier boot may still authenticate"
+        json_add "ssh-auth-shadow" "fail" "shadow hash field is not '*' in key-only state" "{\"state\":\"keyonly\"}"
+      fi
+    fi
+  else
+    # openssh-server never provisioned here (start-sshd.sh not run): nothing to
+    # assert, exactly as the :22 probe above is opt-out for such environments.
+    echo "   (sshd not provisioned — ${SSHD_AUTH_CFG} absent, auth invariant not enforced)"
+  fi
+
+else
+  echo "   (skipped)"
+fi
+
+# ── 2. Models ────────────────────────────────────────────────────────────────
+# WARNING only: both routers may still be booting, so an empty model list is a
+# warning, not a critical failure (the ports themselves are critical above).
+section "Models"
+
+if ! should_skip "models"; then
+
+  # OmniRoute
+  models_json=$(curl -s --max-time 5 "http://localhost:20128/v1/models" 2>/dev/null || echo '{}')
+  model_count=$(echo "$models_json" | jq -r '.data | length' 2>/dev/null || echo "0")
+
+  if [ "${model_count:-0}" -gt 0 ] 2>/dev/null; then
+    _ok "OmniRoute" "${model_count} models available"
+    json_add "models" "ok" "OmniRoute: ${model_count} models" "{\"router\":\"omniroute\",\"count\":${model_count}}"
+  else
+    _warn "OmniRoute" "no models returned from /v1/models (may still be starting)"
+    json_add "models" "warn" "OmniRoute: no models returned (may still be booting)" "{\"router\":\"omniroute\",\"count\":0}"
+  fi
+
+  # 9Router
+  models_json=$(curl -s --max-time 5 "http://localhost:7352/v1/models" 2>/dev/null || echo '{}')
+  model_count=$(echo "$models_json" | jq -r '.data | length' 2>/dev/null || echo "0")
+
+  if [ "${model_count:-0}" -gt 0 ] 2>/dev/null; then
+    _ok "9Router" "${model_count} models available"
+    json_add "models" "ok" "9Router: ${model_count} models" "{\"router\":\"9router\",\"count\":${model_count}}"
+  else
+    _warn "9Router" "no models returned from /v1/models (may still be starting)"
+    json_add "models" "warn" "9Router: no models returned (may still be booting)" "{\"router\":\"9router\",\"count\":0}"
+  fi
+
 else
   echo "   (skipped)"
 fi

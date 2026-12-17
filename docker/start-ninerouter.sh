@@ -1,6 +1,6 @@
 #!/bin/bash
-# No common.sh: hermes-webtop's helper was never ported to this image, and the
-# only function this script used (ensure_ownership) is inlined below.
+# Ownership handling is inlined below rather than via common.sh, which this
+# script does not need.
 
 SRC="/custom-cont-init.d/9Router.desktop"
 
