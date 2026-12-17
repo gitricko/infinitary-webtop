@@ -6,12 +6,16 @@ on:
     paths:
       - 'docker/**'
       - '.github/workflows/**'
+      - 'docker-compose*.yml'
+      - 'Makefile'
 
   pull_request:
     branches: [ main ]
     paths:
       - 'docker/**'
       - '.github/workflows/**'
+      - 'docker-compose*.yml'
+      - 'Makefile'
 
   workflow_dispatch:
     inputs:
@@ -80,8 +84,38 @@ jobs:
             sleep 10
           done
 
+          # OmniRoute (:20128) is the primary router: assert its health endpoint
+          # answers HTTP 200 from inside the container. Asserting 200 (not just a
+          # TCP connect) proves omniroute serve actually came up under its
+          # supervisor, not just that the port is bound.
+          echo "=== Waiting for OmniRoute health (:20128/healthz) ==="
+          for i in $(seq 1 60); do
+            CODE20128=$(docker exec "$CONTAINER_NAME" curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:20128/healthz 2>/dev/null | tr -d '[:space:]')
+            if [ "$CODE20128" = "200" ]; then
+              echo "OmniRoute /healthz HTTP $CODE20128 after $((i * 10))s"
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              echo "ERROR: OmniRoute health (HTTP $CODE20128) did not answer 200 within $(($i * 10)) seconds - failing fast."
+              docker logs --tail 80 "$CONTAINER_NAME" || true
+              docker exec "$CONTAINER_NAME" sh -c 'tail -50 /tmp/omniroute.log 2>/dev/null; tail -20 /tmp/omniroute-supervisor.log 2>/dev/null' || true
+              exit 1
+            fi
+            sleep 10
+          done
+
+          # oh-my-zsh must be installed for the desktop user on a fresh boot.
+          echo "=== Verifying oh-my-zsh installed for abc ==="
+          docker exec -u abc "$CONTAINER_NAME" test -d "$HOME/.oh-my-zsh"
+
+          # sshd must be listening on :22 (provisioned at boot by start-sshd.sh).
+          echo "=== Verifying sshd on :22 ==="
+          docker exec "$CONTAINER_NAME" sh -c \
+            'timeout 5 bash -c "exec 3<>/dev/tcp/localhost/22; IFS= read -r -t 3 line <&3; printf \"%s\" \"\$line\"" | grep -q "^SSH-"'
+
           # Run the self-check (it has its own port-polling loop for all
-          # services, including 9Router on 7352). Warnings (exit 1) pass in
+          # services, including 9Router on 7352, OmniRoute on 20128 and sshd on
+          # 22, plus the SSH auth-state invariant). Warnings (exit 1) pass in
           # headless CI; a critical failure (exit 2) means a service is down
           # and must fail the job. Mirror hermes-webtop: capture the status
           # with set +e instead of letting the step die on it.
