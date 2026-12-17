@@ -95,7 +95,7 @@ zsh is the default shell for `root` and `abc`. `docker/start-ohmyzsh.sh` install
 
 ### 🩺 Self-Check — /usr/local/bin/self-check
 
-Boot-time health diagnostic. Probes the service ports (WebTop `:3000`, CodeServer `:8888`, 9Router `:7352`, OmniRoute `:20128`, sshd `:22`), the SSH auth-state invariant, both routers' model lists, Tailscale login state, and disk usage. Exit codes: `0` all ok, `1` warnings only, `2` critical failure. Runs at the end of boot as a non-fatal report and is re-run by CI, which fails only on exit `2`.
+Post-boot health diagnostic. Probes the service ports (WebTop `:3000`, CodeServer `:8888`, 9Router `:7352`, OmniRoute `:20128`, sshd `:22`), the SSH auth-state invariant, both routers' model lists, Tailscale login state, and disk usage. Exit codes: `0` all ok, `1` warnings only, `2` critical failure. It deliberately lives outside `/custom-cont-init.d/` so the boot init never runs it; CI runs it after boot as the gate — see the README's [CI boot validation](../README.md#-ci-boot-validation-post-mortem) section.
 
 ### 💾 Docker Volume — /config
 
@@ -103,17 +103,17 @@ A named Docker volume (`infinitary-webtop-config`) mounted at `/config` that per
 
 ## Boot Sequence
 
-The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-alphabetical order (plus `common.sh` helpers):
+The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-alphabetical order (plus `common.sh` helpers). Only `start-*.sh` files and `common.sh` are copied into that directory; each start script backgrounds its service (`nohup ... &` or a flock-guarded supervisor loop) and the init runs them one after another without any single script blocking the rest for minutes:
 
 1. `common.sh` — helper functions (`sync_desktop_file`, `ensure_ownership`)
-2. `start-ohmyzsh.sh` — oh-my-zsh install + PATH wiring
-3. `start-omniroute.sh` — OmniRoute supervisor + first-boot initialization
-4. `start-codeserver.sh` — code-server on :8888
-5. `start-ninerouter.sh` — 9Router on :7352 + combo + smoke test
+2. `start-codeserver.sh` — code-server on :8888 (backgrounded)
+3. `start-ninerouter.sh` — 9Router on :7352 (backgrounded) + combo + smoke test
+4. `start-ohmyzsh.sh` — oh-my-zsh install + PATH wiring (whole script backgrounded)
+5. `start-omniroute.sh` — OmniRoute flock supervisor + first-boot initialization
 6. `start-sshd.sh` — sshd on :22 (host :2222)
 7. `start-tailscale.sh` — Tailscale (login is manual)
 
-`self-check.sh` is copied to `/usr/local/bin/self-check` so it never auto-runs as an init script.
+`self-check.sh` is copied to `/usr/local/bin/self-check`, NOT into `/custom-cont-init.d/`: it polls service ports for up to 600s and must only ever run post-boot (CI's boot gate), never as an init script holding up service starts. See [Boot validation](#-ci-boot-validation) below.
 
 ## Port Map
 
@@ -130,5 +130,5 @@ The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-
 
 - `scripts/check-deps.sh` — compares Dockerfile ARG pins against upstream registries; `--fix` bumps them and re-syncs README badges (`scripts/sync-badges.sh`).
 - `scripts/omniroute-nvidia-scan.py` — token-free NVIDIA Build / OmniRoute qualifying-model scanner; reads OmniRoute's SQLite credential store and cross-checks the NVIDIA catalog. Suitable as a cron/CI gate.
-- `docker/sync-9router-models.sh` — syncs `docker/9router-models.json` from the live upstream free-model list.
+- `scripts/sync-9router-models.sh` — host-side maintenance tool; syncs `docker/9router-models.json` from the live upstream free-model list. It is deliberately NOT in `docker/` (and never was meant to run in the container): every `*.sh` copied into `/custom-cont-init.d` executes at boot, and this script's repo-relative `docker/9router-models.json` path does not exist inside the image.
 - `.github/dependabot.yml` — weekly Dockerfile + GitHub Actions update PRs.

@@ -1,6 +1,6 @@
 ---
 name: ci-lint-check
-description: Run pre-push lint validation locally (shell syntax, JSON, README badges, workflow YAML) before pushing to avoid GitHub Actions failures.
+description: Run pre-push lint validation locally (shell syntax, JSON, README badges, workflow YAML, boot-path invariant) before pushing to avoid GitHub Actions failures.
 version: 0.1.0
 author: gitricko
 license: MIT
@@ -42,6 +42,7 @@ bash .agents/skills/ci-lint-check/scripts/ci_lint_check.sh
 | JSON validity | `docker/*.json` | 9router-models.json is consumed by start-ninerouter.sh at boot |
 | README badges in sync | `README.md` vs `docker/Dockerfile` | `scripts/sync-badges.sh --check` |
 | GitHub Actions YAML | `.github/workflows/*.yml` | a YAML error fails the whole workflow |
+| Boot-path invariant | `docker/Dockerfile` | only `start-*.sh`/`common.sh`/`*.json` may be COPYed into `/custom-cont-init.d` — anything else executes at boot (see README "CI boot validation (post-mortem)") |
 
 ## Procedure
 
