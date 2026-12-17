@@ -1,5 +1,30 @@
 name: Build and Push Docker Image
 
+# ── Build-trigger policy (mirrors hermes-webtop's trigger block, deliberately) ──
+# The Docker image is built ONLY when a change can actually alter the image.
+# The `paths:` filters below must cover EVERY path the Docker build consumes:
+#   docker/**              — the entire build context: Dockerfile, start-*.sh,
+#                            common.sh, self-check.sh, 9router-models.json
+#   .github/workflows/**   — the workflow itself defines how the image is built
+#   docker-compose*.yml    — CI boots the container through `make start`, which
+#                            reads these files (DevProd-parity boot)
+#   Makefile               — same: `make start` / `NO_LOGS=1 ... make start`
+# Everything else (README, docs/, scripts/, .agents/, LICENSE, SECURITY.md) is
+# NOT consumed by the image build, so commits touching only those paths skip
+# the build instead of burning CI minutes.
+#
+# Why README-only commits could still trigger builds before: the trigger set
+# lacked `release: published` (hermes-webtop has it), and any push/PR event
+# outside the paths filters still creates workflow-run entries in the Actions
+# UI — with `paths:` those runs are filtered OUT before any job starts (no
+# compute), but a workflow that ALSO listens on events without path filters
+# (or a required-status-check setup that needs a report for every commit) would
+# build on any commit. This workflow keeps ALL build paths filtered; on
+# pull_request events that match no path, GitHub records no checks at all —
+# so if this repo ever marks "Build and Push Docker Image" as a REQUIRED
+# status check, a docker-unrelated PR would hang waiting for a check that
+# never runs. Note it there rather than weakening the filter: the current
+# branch protection does not require it.
 on:
   push:
     branches: [ main ]
@@ -16,6 +41,11 @@ on:
       - '.github/workflows/**'
       - 'docker-compose*.yml'
       - 'Makefile'
+
+  # A published release always builds and pushes the image, whatever paths
+  # the release notes touched (hermes-webtop parity).
+  release:
+    types: [ published ]
 
   workflow_dispatch:
     inputs:

@@ -3,6 +3,10 @@ ARG TARGETARCH
 ARG NODE_VERSION=26.15.0
 ARG NINEROUTER_VERSION=0.6.3
 ARG OMNIROUTE_VERSION=3.8.55
+# The Infinitary desktop app (getinfinitary.com/downloads). Pinned like every
+# other dependency here; bump with `make check-deps-fix` (scripts/check-deps.sh
+# compares it against the upstream GitHub release tag) and re-bake.
+ARG INFINITARY_VERSION=0.8.19
 
 # Stage 1: Node.js build environment
 FROM node:${NODE_VERSION}-slim AS node-bin
@@ -22,14 +26,40 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 
 # CLI helpers on top of the base set. tmux and socat are deliberately NOT
 # installed (triage: no tmux in this image, nothing kept needs socat).
-# xvfb + libfuse2t64 are the hard Depends of the Infinitary .deb that the
-# webtop base does not ship (everything else in its Depends comes from the base),
-# so `apt-get install ./infinitary-*.deb` works with no apt lists present.
+# polkitd + libfuse2t64 are hard Depends of the Infinitary .deb that the
+# webtop base does not ship (everything else in its Depends — xvfb included —
+# comes from the base), so the `apt-get install ./infinitary-*.deb` below
+# resolves with no apt lists present. The .deb is downloaded from the pinned
+# GitHub release and installed in ONE RUN layer (apt lists must still exist for
+# the install), then cache-cleaned in the same layer so neither the .deb nor
+# the lists survive into the image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git zsh jq net-tools iputils-ping \
     htop ripgrep gh remmina \
-    xvfb libfuse2t64 \
-    && rm -rf /var/lib/apt/lists/*
+    polkitd libfuse2t64 \
+    && INFINITARY_ARCH="${TARGETARCH:-amd64}"; \
+    case "${INFINITARY_ARCH}" in \
+      amd64) INFINITARY_DEB_ARCH=amd64 ;; \
+      arm64) INFINITARY_DEB_ARCH=arm64 ;; \
+      *) echo "Unsupported TARGETARCH for the Infinitary .deb: ${INFINITARY_ARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/infinitary.deb \
+      "https://github.com/infinitary-labs/infinitary-apps/releases/download/v${INFINITARY_VERSION}/infinitary-${INFINITARY_VERSION}-linux-${INFINITARY_DEB_ARCH}.deb"; \
+    apt-get install -y --no-install-recommends /tmp/infinitary.deb; \
+    rm -f /tmp/infinitary.deb; \
+    rm -rf /var/lib/apt/lists/*
+
+# Keep the baked app on its pinned version. The .deb ships a root-owned
+# in-place updater (/opt/infinitary/resources/updater/infinitary-update, run
+# through sudo -n once the user ticks "install updates with no password"),
+# which would replace /opt/infinitary in the container's writable layer with
+# whatever upstream published later - silently un-pinning the image. Replace
+# it with a stub so the app's version stays the one this image pins; bump the
+# version by rebuilding (make check-deps-fix + make dev), the distro-package
+# way. The stub is removed together with the package on image rebuilds since
+# it lives under /opt/infinitary.
+RUN printf '#!/bin/sh\n# Baked into the infinitary-webtop image (docker/Dockerfile): the app runs at the version the image pins (ARG INFINITARY_VERSION).\necho "Infinitary in-place update is disabled in this image; rebuild the image for a new version." >&2\nexit 3\n' > /opt/infinitary/resources/updater/infinitary-update; \
+    chmod 0755 /opt/infinitary/resources/updater/infinitary-update
 
 # Install pinned code-server standalone into /usr/local (hermes-webtop symlinks).
 ARG CODE_SERVER_VERSION

@@ -39,6 +39,7 @@ arg() { sed -n "s/^ARG ${1}=//p" "$DOCKERFILE" | head -1 | tr -d '"'; }
 BADGES=(
     "OMNIROUTE_VERSION|https://www.npmjs.com/package/omniroute|orange|npm"
     "NINEROUTER_VERSION|https://www.npmjs.com/package/9router|green|npm"
+    "INFINITARY_VERSION|https://github.com/infinitary-labs/infinitary-apps|blue|github"
     "NODE_VERSION|https://nodejs.org|brightgreen|node.js"
     "CODE_SERVER_VERSION|https://github.com/coder/code-server|blue|code"
 )
@@ -50,6 +51,7 @@ label() {
     case "$1" in
         OMNIROUTE_VERSION)   echo "OmniRoute" ;;
         NINEROUTER_VERSION)  echo "9Router" ;;
+        INFINITARY_VERSION)  echo "Infinitary" ;;
         NODE_VERSION)        echo "Node.js" ;;
         CODE_SERVER_VERSION) echo "Code Server" ;;
         *) echo "${1%_VERSION}" ;;

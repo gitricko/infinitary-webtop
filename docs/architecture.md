@@ -81,6 +81,10 @@ The primary multi-provider LLM router with auto-failover. Installed pinned (`OMN
 
 A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINEROUTER_VERSION`) from npm, started by `docker/start-ninerouter.sh`, which polls `/api/health`, logs in, disables `requireLogin`/`requireApiKey`, recreates the `auto-fastest` combo from `docker/9router-models.json` (free `oc/` models), and runs a one-shot chat smoke test. Global `wreq-js`/`playwright-core` packages ship alongside (temporary, marked "Remove this later" in the Dockerfile).
 
+### 🏠 Infinitary App — baked in, no fixed port
+
+The [Infinitary](https://getinfinitary.com/downloads/) desktop app, installed pinned (`INFINITARY_VERSION`) from its GitHub release `.deb` at image build time. `docker/start-infinitary.sh` starts it at boot as `infinitary run` (windowless, the app's own headless mode) under a flock-guarded supervisor loop, so it never blocks boot and restarts on crashes. Its task channel listens on an ephemeral loopback port — nothing to map or probe; control it from the Infinitary desktop app on another computer via `infinitary link`. State persists in `~/.local/share/infinitary` on the `/config` volume. The package's in-place updater is stubbed out in the image so the running version stays the pinned one.
+
 ### 🔑 SSHD — Port 22 (host 2222)
 
 OpenSSH server provisioned at boot by `docker/start-sshd.sh`: host keys, authorized_keys, and the password state all live on the persistent volume, and the script derives one auth state per boot and forces `sshd_config` + `/etc/shadow` to agree with it. See [SECURITY.md](../SECURITY.md) for the full invariant.
@@ -95,7 +99,7 @@ zsh is the default shell for `root` and `abc`. `docker/start-ohmyzsh.sh` install
 
 ### 🩺 Self-Check — /usr/local/bin/self-check
 
-Post-boot health diagnostic. Probes the service ports (WebTop `:3000`, CodeServer `:8888`, 9Router `:7352`, OmniRoute `:20128`, sshd `:22`), the SSH auth-state invariant, both routers' model lists, Tailscale login state, and disk usage. Exit codes: `0` all ok, `1` warnings only, `2` critical failure. It deliberately lives outside `/custom-cont-init.d/` so the boot init never runs it; CI runs it after boot as the gate — see the README's [CI boot validation](../README.md#-ci-boot-validation-post-mortem) section.
+Post-boot health diagnostic. Probes the service ports (WebTop `:3000`, CodeServer `:8888`, 9Router `:7352`, OmniRoute `:20128`, sshd `:22`), the SSH auth-state invariant, both routers' model lists, the Infinitary app's process state (run-marker pid, warning-level), Tailscale login state, and disk usage. Exit codes: `0` all ok, `1` warnings only, `2` critical failure. It deliberately lives outside `/custom-cont-init.d/` so the boot init never runs it; CI runs it after boot as the gate — see the README's [CI boot validation](../README.md#-ci-boot-validation-post-mortem) section.
 
 ### 💾 Docker Volume — /config
 
@@ -112,6 +116,7 @@ The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-
 5. `start-omniroute.sh` — OmniRoute flock supervisor + first-boot initialization
 6. `start-sshd.sh` — sshd on :22 (host :2222)
 7. `start-tailscale.sh` — Tailscale (login is manual)
+8. `start-infinitary.sh` — Infinitary app (`infinitary run`, windowless) under a flock supervisor (backgrounded)
 
 `self-check.sh` is copied to `/usr/local/bin/self-check`, NOT into `/custom-cont-init.d/`: it polls service ports for up to 600s and must only ever run post-boot (CI's boot gate), never as an init script holding up service starts. See [Boot validation](#-ci-boot-validation) below.
 

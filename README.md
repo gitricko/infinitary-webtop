@@ -10,6 +10,9 @@ A browser-based Ubuntu MATE desktop (LinuxServer.io webtop base) with LLM routin
   <a href="https://www.npmjs.com/package/9router">
     <img src="https://img.shields.io/badge/9Router-0.6.3-green?logo=npm" alt="9Router version">
   </a>
+  <a href="https://github.com/infinitary-labs/infinitary-apps">
+    <img src="https://img.shields.io/badge/Infinitary-0.8.19-blue?logo=github" alt="Infinitary version">
+  </a>
   <a href="https://nodejs.org">
     <img src="https://img.shields.io/badge/Node.js-26.15.0-brightgreen?logo=node.js" alt="Node.js version">
   </a>
@@ -37,6 +40,7 @@ Open this repo in a GitHub Codespace, start the container, and you get:
 - code-server IDE on port `8888`
 - [OmniRoute](https://www.npmjs.com/package/omniroute) multi-provider LLM router on port `20128` (primary router, auto-failover)
 - [9Router](https://github.com/decolua/9router) free-LLM proxy on port `7352` with the `auto-fastest` combo pre-configured
+- [Infinitary](https://getinfinitary.com/downloads/) desktop app baked in and started windowless on container boot — control it from the Infinitary app on your own computer
 - zsh + oh-my-zsh default shell
 - SSH on host port `2222` — public-key auth by default, optional volume-persisted password ([setup](#🔑-ssh-access-key-and-password))
 - Tailscale for secure remote access
@@ -92,14 +96,17 @@ make colima-start
 make colima-stop
 ```
 
-## Installing the Infinitary app
+## The Infinitary app (baked in)
 
-The image bakes the Infinitary `.deb` hard dependencies (`xvfb`, `libfuse2t64`), so the install needs no `apt-get update` first:
+The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image: the Dockerfile downloads the `.deb` from the pinned [GitHub release](https://github.com/infinitary-labs/infinitary-apps) (`ARG INFINITARY_VERSION` — the single source of truth, same as every other pin here) and installs it at build time. There is nothing to `docker cp` and no manual install step.
 
-```
-docker cp infinitary-0.8.19-linux-amd64.deb infinitary-webtop:/tmp/
-docker exec infinitary-webtop apt-get install -y /tmp/infinitary-0.8.19-linux-amd64.deb
-```
+On container boot, `docker/start-infinitary.sh` starts it the way the app's own headless docs describe — `infinitary run`, windowless, under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. Its state lives in `~/.local/share/infinitary` on the persistent `/config` volume, so sign-ins and saved work survive restarts and image upgrades.
+
+First-run notes:
+
+- The app has **no fixed port** — its task channel (`infinitary-axi` and friends) listens on an ephemeral loopback port of its own — so there is nothing to map or curl. `self-check` verifies it with a process check on the app's `run` marker (warning-level: a fresh container with no subscription connected has no running first mate, and boot succeeds regardless).
+- To use it, install the [Infinitary desktop app](https://getinfinitary.com/downloads/) on your own computer, then run `infinitary link` inside the container (e.g. `docker exec -u abc infinitary-webtop infinitary link`) and paste the one-time link into the desktop app at its first launch — the [app's headless guide](https://docs.getinfinitary.com/a-computer-with-no-screen/) walks through it.
+- The app's in-place updater is stubbed out in the image so the running version stays the one the image pins — the distro-package way. Bump `INFINITARY_VERSION` (via `make check-deps-fix`) and rebuild to upgrade.
 
 Apt lists are stripped from the image to keep it small, so run `apt-get update` inside the container before installing anything else.
 
@@ -109,6 +116,8 @@ Apt lists are stripped from the image to keep it small, so run `apt-get update` 
 It then asserts OmniRoute's health endpoint (`:20128/healthz`), verifies oh-my-zsh installed for the `abc` user and sshd on `:22`, **audits the boot log itself** (every `[custom-init]` script exited 0, `self-check` never ran in the init path, `[ls.io-init] done.` printed), and runs the container's `self-check`, which polls every service this image ships (Webtop `3000`, code-server `8888`, 9Router `7352`, OmniRoute `20128`, sshd `22`, plus model lists, a Tailscale report, and a disk report) and fails the job only on a critical failure (exit code 2) — warnings, such as a logged-out Tailscale, pass.
 `self-check` never runs during boot itself — it is a post-boot diagnostic only. See [CI boot validation (post-mortem)](#-ci-boot-validation-post-mortem) for why the boot-log audit exists.
 Boot logs (full container boot log, compose log, service logs) are uploaded as a build artifact on every run.
+
+**Which commits build:** the workflow's `paths:` filters cover every path the Docker build consumes — `docker/**` (the build context: Dockerfile, boot scripts, JSON), the workflow file itself, the compose files and the `Makefile` (CI starts the container through `make start`). A README-only or docs-only commit does **not** trigger a build; `release: published` and manual `workflow_dispatch` runs always do. See the comment at the top of `.github/workflows/docker-publish.yml` for the full reasoning.
 
 Pushes to `main` (and manual `workflow_dispatch` runs with `manual_push=yes`) additionally push multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/gitricko/infinitary-webtop` as `:latest` (or `:test` for manual runs) and `:<commit sha>`.
 Pull requests never push images.
@@ -152,6 +161,10 @@ It is served (dashboard + API) on port `20128`, exposed on the host.
 On first boot (fresh volume) the script waits for `/healthz`, disables the login requirement, and creates the `auto-fastest` combo; the database lives on the persistent volume at `/config/.omniroute/storage.sqlite`.
 A flock-guarded supervisor loop keeps `omniroute serve` alive across crashes and re-runs.
 If OmniRoute fails to start, the boot self-check reports it as a critical failure by probing `http://localhost:20128/healthz`, and CI fails the job.
+
+### Infinitary
+
+This image bakes in the [Infinitary](https://getinfinitary.com/downloads/) desktop app (pinned `INFINITARY_VERSION`) and starts it windowless at boot (`docker/start-infinitary.sh`). It exposes no fixed port; see [The Infinitary app (baked in)](#-the-infinitary-app-baked-in) for first-run and control instructions.
 
 ### 9Router
 
