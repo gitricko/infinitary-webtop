@@ -104,13 +104,16 @@ jobs:
             sleep 10
           done
 
-          # oh-my-zsh must be installed for the desktop user on a fresh boot.
+          # oh-my-zsh must be installed for the desktop user on a fresh boot
+          # (the install runs as abc via the boot script; -u abc makes the
+          # check explicit - a bare `docker exec` would run as root, whose
+          # $HOME/.oh-my-zsh never exists).
           echo "=== Verifying oh-my-zsh installed for abc ==="
-          docker exec -u abc "$CONTAINER_NAME" test -d "$HOME/.oh-my-zsh"
+          docker exec -u abc "$CONTAINER_NAME" sh -c 'test -d "$HOME/.oh-my-zsh"'
 
           # sshd must be listening on :22 (provisioned at boot by start-sshd.sh).
           echo "=== Verifying sshd on :22 ==="
-          docker exec "$CONTAINER_NAME" sh -c \
+          docker exec "$CONTAINER_NAME" bash -c \
             'timeout 5 bash -c "exec 3<>/dev/tcp/localhost/22; IFS= read -r -t 3 line <&3; printf \"%s\" \"\$line\"" | grep -q "^SSH-"'
 
           # Run the self-check (it has its own port-polling loop for all
