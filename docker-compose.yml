@@ -46,6 +46,13 @@ services:
       - /dev/net/tun
     cap_add:
       - NET_ADMIN
+      # SYS_ADMIN lets the package launcher's Chromium sandbox probe succeed via
+      # the setuid chrome-sandbox helper (Docker's default bounding set lacks
+      # CAP_SYS_ADMIN, so the launcher falls back to --no-sandbox and the app
+      # shows its "cannot turn its sandbox on here" dialog). See issue #11.
+      # Caveat: on Ubuntu 24.04+ hosts the AppArmor restriction on unprivileged
+      # user namespaces can still block the sandbox even with this capability.
+      - SYS_ADMIN
 
 networks:
   infinitary-webtop-net:
