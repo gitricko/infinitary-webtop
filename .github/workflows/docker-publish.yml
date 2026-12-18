@@ -270,6 +270,21 @@ jobs:
         uses: docker/setup-qemu-action@v4
         # Needed for ARM emulation on the AMD64 runner
 
+      # Run 50263182505's linux/arm64 leg built entirely as amd64 (amd64 .deb
+      # URL, amd64 apt lists, infinitary:amd64 unpacked) even under
+      # buildx+QEMU, so the emulated userland cannot be trusted to report the
+      # target arch unconditionally. Probe it before spending build minutes:
+      # a runner whose QEMU emulation is broken must fail here, by name,
+      # instead of silently building an amd64 image for the arm64 leg.
+      - name: Verify QEMU emulation reports aarch64 for linux/arm64
+        run: |
+          EMU_ARCH=$(docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m)
+          echo "linux/arm64 emulation reports: ${EMU_ARCH}"
+          if [ "${EMU_ARCH}" != "aarch64" ]; then
+            echo "ERROR: QEMU emulation for linux/arm64 reports '${EMU_ARCH}', not aarch64 - the arm64 leg would silently build for the wrong architecture. Check docker/setup-qemu-action and the runner's binfmt registration." >&2
+            exit 1
+          fi
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
