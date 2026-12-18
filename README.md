@@ -40,7 +40,7 @@ Open this repo in a GitHub Codespace, start the container, and you get:
 - code-server IDE on port `8888`
 - [OmniRoute](https://www.npmjs.com/package/omniroute) multi-provider LLM router on port `20128` (primary router, auto-failover)
 - [9Router](https://github.com/decolua/9router) free-LLM proxy on port `7352` with the `auto-fastest` combo pre-configured
-- [Infinitary](https://getinfinitary.com/downloads/) desktop app baked in and started windowless on container boot — control it from the Infinitary app on your own computer
+- [Infinitary](https://getinfinitary.com/downloads/) desktop app built from source at a pinned release tag and started windowless on container boot — control it from the Infinitary app on your own computer
 - zsh + oh-my-zsh default shell
 - SSH on host port `2222` — public-key auth by default, optional volume-persisted password ([setup](#🔑-ssh-access-key-and-password))
 - Tailscale for secure remote access
@@ -96,17 +96,19 @@ make colima-start
 make colima-stop
 ```
 
-## The Infinitary app (baked in)
+## The Infinitary app (baked in, from source)
 
-The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image: the Dockerfile downloads the `.deb` from the vendor's release CDN (`ARG INFINITARY_VERSION` — the single source of truth, same as every other pin here), verifies it against the release's published SHA-256, and installs it at build time. There is nothing to `docker cp` and no manual install step.
+The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image **built from source** ([issue #11](https://github.com/gitricko/infinitary-webtop/issues/11), option B): the Dockerfile clones `infinitary-labs/infinitary-apps` at the pinned release tag (`ARG INFINITARY_VERSION` + `ARG INFINITARY_SHA` — the exact commit the tag points at, verified at build time), runs `pnpm install --frozen-lockfile` and the production `pnpm build`, and ships the built tree under `/opt/infinitary` (build output `out/`, `node_modules/`, `resources/`, and the source tree the app's own self-source reads use). There is nothing to `docker cp` and no manual install step.
 
-On container boot, `docker/start-infinitary.sh` starts it the way the app's own headless docs describe — `infinitary run`, windowless, under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. Its state lives in `~/.local/share/infinitary` on the persistent `/config` volume, so sign-ins and saved work survive restarts and image upgrades.
+Why from source: the packaged `.deb`'s launcher adds `--no-sandbox` where Chromium's sandbox cannot start (an unprivileged container), and the packaged app then shows the “Infinitary cannot turn its sandbox on here” dialog. An **unpackaged run from source never asks** — the app's startup check (`src/main/linuxStartup.ts`) only fires for packaged runs — so building from source and launching unpackaged makes the dialog structurally impossible, independent of container capabilities. A source build also has no in-place updater: the pin in the Dockerfile *is* the version control (bump via `make check-deps-fix`, rebuild — the distro-package way, with no stub needed).
+
+On container boot, `docker/start-infinitary.sh` starts that build windowless — `node_modules/electron/dist/electron out/main/index.js run --no-sandbox`, the unpackaged-run launch (`run` is the app's headless command, docs: “A computer with no screen”) — under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. `--no-sandbox` is still passed on purpose: Chromium's own sandbox (not the dialog) cannot start in an unprivileged container, and the windowless run reports sandbox-off and runs anyway. Its state lives in `~/.local/share/infinitary` on the persistent `/config` volume — the **same data folder the installed app opens** (docs: saved-data-compatibility — a run from source and the installed app share `<appData>/infinitary`, and the source run keeps a rollback copy of the record in `before-source-run/` when the build changes how it is saved) — so sign-ins and saved work survive restarts and image upgrades, and carry over from a `.deb`-run container on the same volume.
 
 First-run notes:
 
-- The app has **no fixed port** — its task channel (`infinitary-axi` and friends) listens on an ephemeral loopback port of its own — so there is nothing to map or curl. `self-check` verifies it with a process check on the app's `run` marker (warning-level: a fresh container with no subscription connected has no running first mate, and boot succeeds regardless).
-- To use it, install the [Infinitary desktop app](https://getinfinitary.com/downloads/) on your own computer, then run `infinitary link` inside the container (e.g. `docker exec -u abc infinitary-webtop infinitary link`) and paste the one-time link into the desktop app at its first launch — the [app's headless guide](https://docs.getinfinitary.com/a-computer-with-no-screen/) walks through it.
-- The app's in-place updater is stubbed out in the image so the running version stays the one the image pins — the distro-package way. Bump `INFINITARY_VERSION` (via `make check-deps-fix`) and rebuild to upgrade.
+- The app has **no fixed port** — its task channel (`infinitary-axi` and friends) listens on an ephemeral loopback port of its own — so there is nothing to map or curl. `self-check` verifies it with a process check on the app's `run` marker plus a launch-path check that the running process is the source-build one (warning-level: a fresh container with no subscription connected has no running first mate, and boot succeeds regardless).
+- To use it, install the [Infinitary desktop app](https://getinfinitary.com/downloads/) on your own computer, then join the container's run from it with the one-time link the app's headless guide describes ([app's headless guide](https://docs.getinfinitary.com/a-computer-with-no-screen/)). The packaged `infinitary link` CLI is not in the image (there is no package); the link flow runs through the desktop app pairing with the container's windowless run.
+- Bump `INFINITARY_VERSION` (via `make check-deps-fix`, which also rewrites `INFINITARY_SHA` to the tag's commit) and rebuild to upgrade.
 
 Apt lists are stripped from the image to keep it small, so run `apt-get update` inside the container before installing anything else.
 
@@ -164,7 +166,7 @@ If OmniRoute fails to start, the boot self-check reports it as a critical failur
 
 ### Infinitary
 
-This image bakes in the [Infinitary](https://getinfinitary.com/downloads/) desktop app (pinned `INFINITARY_VERSION`) and starts it windowless at boot (`docker/start-infinitary.sh`). It exposes no fixed port; see [The Infinitary app (baked in)](#-the-infinitary-app-baked-in) for first-run and control instructions.
+This image bakes in the [Infinitary](https://getinfinitary.com/downloads/) desktop app **built from source** at the pinned `INFINITARY_VERSION` tag (issue #11, option B) and starts it windowless at boot (`docker/start-infinitary.sh`), unpackaged — which is what makes the sandbox dialog structurally impossible. It exposes no fixed port; see [The Infinitary app (baked in, from source)](#-the-infinitary-app-baked-in-from-source) for first-run and control instructions.
 
 ### 9Router
 

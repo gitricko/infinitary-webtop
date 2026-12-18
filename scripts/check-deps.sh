@@ -34,6 +34,7 @@ OMNIROUTE_VERSION="$(arg OMNIROUTE_VERSION)"
 NODE_VERSION="$(arg NODE_VERSION)"
 CODE_SERVER_VERSION="$(arg CODE_SERVER_VERSION)"
 INFINITARY_VERSION="$(arg INFINITARY_VERSION)"
+INFINITARY_SHA="$(arg INFINITARY_SHA)"
 
 # --- latest-version sources ---
 npm_latest() {  # $1 = npm package name
@@ -119,8 +120,25 @@ echo ""
 echo "GitHub-release binaries:"
 check "node"            "NODE_VERSION"         "${NODE_VERSION}"         "$(node_latest "${NODE_VERSION}")"
 check "code-server"     "CODE_SERVER_VERSION"  "${CODE_SERVER_VERSION}"  "$(gh_latest coder/code-server)"
-# Infinitary app: newest stable GitHub release tag of infinitary-labs/infinitary-apps.
-check "infinitary"      "INFINITARY_VERSION"   "${INFINITARY_VERSION}"   "$(gh_latest infinitary-labs/infinitary-apps)"
+# Infinitary app: newest stable GitHub release tag of infinitary-labs/infinitary-apps
+# (the image builds it FROM SOURCE at this tag - docker/Dockerfile's
+# infinitary-build stage; the pin is also a commit sha, INFINITARY_SHA).
+INFINITARY_LATEST="$(gh_latest infinitary-labs/infinitary-apps)"
+check "infinitary"      "INFINITARY_VERSION"   "${INFINITARY_VERSION}"   "${INFINITARY_LATEST}"
+
+# The pinned commit must match what the tag actually points at: the Dockerfile
+# build verifies this too and refuses an unpinned commit, so a drift here is
+# caught before the build burns minutes on it.
+if [ "$INFINITARY_LATEST" = "${INFINITARY_VERSION}" ] && [ -n "$INFINITARY_SHA" ]; then
+    TAG_SHA="$(git ls-remote --tags https://github.com/infinitary-labs/infinitary-apps.git "refs/tags/v${INFINITARY_VERSION}" 2>/dev/null | awk '{print $1}' | head -1)"
+    if [ -z "$TAG_SHA" ]; then
+        printf '  %-18s tag v%s NOT FOUND upstream (INFINITARY_SHA=%s)\n' "infinitary-sha" "${INFINITARY_VERSION}" "${INFINITARY_SHA}"
+    elif [ "$TAG_SHA" != "$INFINITARY_SHA" ]; then
+        printf '  %-18s current=%s | tag v%s now points at %s [UPDATE AVAILABLE]\n' "infinitary-sha" "${INFINITARY_SHA}" "${INFINITARY_VERSION}" "${TAG_SHA}"
+    else
+        printf '  %-18s %s (tag v%s) [OK]\n' "infinitary-sha" "${INFINITARY_SHA}" "${INFINITARY_VERSION}"
+    fi
+fi
 
 # --- --fix: rewrite versioned ARG lines in place ---
 if [ "$FIX" -ne 1 ]; then
@@ -130,6 +148,29 @@ fi
 if [ ! -s "$UPDATES_FILE" ]; then
     echo ""
     echo "Nothing to update — all versions current."
+fi
+
+# --fix also keeps the source-build pin's commit sha honest: when the version
+# below moved, INFINITARY_SHA must be rewritten to the sha the (new) tag
+# points at, or the Dockerfile build stage refuses the mismatch.
+if [ -n "$INFINITARY_VERSION" ] && [ -n "$INFINITARY_SHA" ] \
+   && grep -q "INFINITARY_VERSION	" "$UPDATES_FILE"; then
+    NEW_TAG_SHA="$(git ls-remote --tags https://github.com/infinitary-labs/infinitary-apps.git "refs/tags/v${INFINITARY_VERSION}" 2>/dev/null | awk '{print $1}' | head -1)"
+    if [[ "$NEW_TAG_SHA" =~ ^[0-9a-f]{40,64}$ ]]; then
+        python3 - "$DOCKERFILE" "$NEW_TAG_SHA" <<'PY'
+import re, sys
+path, sha = sys.argv[1], sys.argv[2]
+src = open(path).read()
+new, n = re.subn(r"^(ARG INFINITARY_SHA=)[^\n\r]*", r"\g<1>" + sha, src, count=1, flags=re.M)
+if n != 1:
+    print("!! could not update ARG INFINITARY_SHA", file=sys.stderr)
+    sys.exit(1)
+open(path, "w").write(new)
+PY
+        echo "  INFINITARY_SHA: ${INFINITARY_SHA} -> ${NEW_TAG_SHA} (tag v${INFINITARY_VERSION})"
+    else
+        echo "  !! warning: could not resolve the sha of tag v${INFINITARY_VERSION} - INFINITARY_SHA left as is (the Docker build will refuse a mismatch)"
+    fi
 fi
 
 if [ -s "$UPDATES_FILE" ]; then
