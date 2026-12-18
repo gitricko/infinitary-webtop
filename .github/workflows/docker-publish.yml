@@ -199,6 +199,87 @@ jobs:
             exit 1
           fi
 
+          # ── Infinitary Chromium sandbox proof (issue #11) ──
+          # The compose file grants SYS_ADMIN so the package launcher's sandbox
+          # probe passes and it starts the app WITHOUT --no-sandbox. Assert that
+          # directly on the running process (evidence (b) from issue #11's
+          # analysis: --no-sandbox in the app's args IS the dialog's cause), and
+          # print the capability/probe evidence alongside it.
+          # NOTE: the CI runner itself is a container - if cap_add does not take
+          # effect in the runner's own runtime, this step is the experiment's
+          # finding and must say so precisely, not fake-pass.
+          echo "=== Infinitary sandbox proof (issue #11) ==="
+
+          # 1. Capability evidence: CAP_SYS_ADMIN (bit 21) must be in the
+          #    container's effective capability set (Docker caps are shown in
+          #    hex in CapEff of /proc/1/status).
+          docker exec "$CONTAINER_NAME" grep '^CapEff' /proc/1/status
+          if docker exec "$CONTAINER_NAME" sh -c 'grep -q "^CapEff:.*0020000000000000" /proc/1/status'; then
+            echo "CAP_SYS_ADMIN is set in the container's effective set - cap_add took effect in this runtime."
+          else
+            echo "WARN: CAP_SYS_ADMIN is NOT in CapEff - cap_add did not take effect in this runtime (the runner is itself a container; nested capability behavior)."
+          fi
+
+          # 2. Probe evidence: run the launcher's own probe (unprivileged user
+          #    namespace) and report the outcome. Informational only: the app
+          #    can pass via the setuid helper even when this probe fails.
+          if docker exec "$CONTAINER_NAME" unshare -Ur true 2>/dev/null; then
+            echo "Launcher probe 'unshare -Ur true': OK (user-namespace path available)."
+          else
+            echo "Launcher probe 'unshare -Ur true': FAILED (expected under Docker's default seccomp; the setuid helper path via CAP_SYS_ADMIN is the one this compose change enables)."
+          fi
+
+          # 3. The direct assertion: the running infinitary app process must NOT
+          #    have been started with --no-sandbox. Match any process whose
+          #    command line starts with the packaged binary (the main Electron
+          #    process and its helpers all exec /opt/infinitary/infinitary) and
+          #    inspect its command line via /proc.
+          APP_ARGS=$(docker exec "$CONTAINER_NAME" bash -c '
+            found=0
+            for p in /proc/[0-9]*/cmdline; do
+              args=$(tr "\0" " " < "$p" 2>/dev/null) || continue
+              case "$args" in
+                /opt/infinitary/infinitary*)
+                  echo "$p: $(echo "$args" | head -c 400)"
+                  found=1
+                  ;;
+              esac
+            done
+            [ "$found" = 1 ] || exit 1' || true)
+          echo "Infinitary app process command lines:"
+          echo "$APP_ARGS"
+          if [ -z "$APP_ARGS" ]; then
+            echo "ERROR: no /opt/infinitary/infinitary process found running in the container - cannot prove sandbox state."
+            docker exec "$CONTAINER_NAME" sh -c 'tail -30 /tmp/infinitary.log 2>/dev/null' || true
+            exit 1
+          fi
+          if docker exec "$CONTAINER_NAME" bash -c '
+            for p in /proc/[0-9]*/cmdline; do
+              args=$(tr "\0" " " < "$p" 2>/dev/null) || continue
+              case "$args" in
+                /opt/infinitary/infinitary*)
+                  case "$args" in *"--no-sandbox"*) exit 0 ;; esac
+                  ;;
+              esac
+            done
+            exit 1'; then
+            echo "ERROR: an infinitary process is running with --no-sandbox - the launcher's sandbox probe failed despite cap_add, so the app would show the sandbox dialog (issue #11)."
+            docker exec "$CONTAINER_NAME" sh -c 'tail -30 /tmp/infinitary.log 2>/dev/null' || true
+            exit 1
+          fi
+          echo "PASS: no infinitary process runs with --no-sandbox - the sandbox-enabled path is active (issue #11)."
+
+          # 4. Keep the evidence in the boot-logs artifact too.
+          {
+            echo "=== Infinitary sandbox proof ($(date -u '+%Y-%m-%dT%H:%M:%SZ')) ==="
+            echo "--- CapEff ---"
+            docker exec "$CONTAINER_NAME" grep '^Cap' /proc/1/status 2>/dev/null || true
+            echo "--- unshare -Ur probe ---"
+            docker exec "$CONTAINER_NAME" unshare -Ur true 2>&1 && echo OK || echo FAILED
+            echo "--- app cmdline ---"
+            echo "$APP_ARGS"
+          } > /tmp/boot-logs-sandbox-proof.txt 2>&1 || true
+
       # --- Collect boot logs (always: failures need post-mortem) ---
       - name: Collect boot logs
         if: always()
@@ -222,6 +303,10 @@ jobs:
           if docker exec "$CONTAINER_NAME" sh -c 'ls /tmp/*.log >/dev/null 2>&1'; then
             docker exec "$CONTAINER_NAME" sh -c 'cd /tmp && tar cf - *.log' 2>/dev/null | tar xf - -C /tmp/boot-logs/ || true
           fi
+
+          # Sandbox proof evidence (written during the test step; absent if the
+          # step never ran).
+          [ -f /tmp/boot-logs-sandbox-proof.txt ] && cp /tmp/boot-logs-sandbox-proof.txt /tmp/boot-logs/sandbox-proof.txt || true
 
           # Print the boot-relevant lines into the job log too, so a reviewer
           # sees the init sequence without downloading the artifact.

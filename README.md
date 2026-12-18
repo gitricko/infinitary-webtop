@@ -102,6 +102,8 @@ The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the ima
 
 On container boot, `docker/start-infinitary.sh` starts it the way the app's own headless docs describe — `infinitary run`, windowless, under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. Its state lives in `~/.local/share/infinitary` on the persistent `/config` volume, so sign-ins and saved work survive restarts and image upgrades.
 
+The compose file grants the container `CAP_SYS_ADMIN` (`cap_add: SYS_ADMIN`) so the packaged app's Chromium sandbox starts and the app never shows its "cannot turn its sandbox on here" dialog (issue #11). If that dialog still appears on your host — Ubuntu 24.04+ hosts restrict unprivileged user namespaces via AppArmor, which can block the sandbox even with the capability — check `dmesg | grep -i apparmor` and see [issue #11](https://github.com/gitricko/infinitary-webtop/issues/11).
+
 First-run notes:
 
 - The app has **no fixed port** — its task channel (`infinitary-axi` and friends) listens on an ephemeral loopback port of its own — so there is nothing to map or curl. `self-check` verifies it with a process check on the app's `run` marker (warning-level: a fresh container with no subscription connected has no running first mate, and boot succeeds regardless).
