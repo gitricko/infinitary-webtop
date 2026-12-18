@@ -33,6 +33,7 @@ NINEROUTER_VERSION="$(arg NINEROUTER_VERSION)"
 OMNIROUTE_VERSION="$(arg OMNIROUTE_VERSION)"
 NODE_VERSION="$(arg NODE_VERSION)"
 CODE_SERVER_VERSION="$(arg CODE_SERVER_VERSION)"
+INFINITARY_VERSION="$(arg INFINITARY_VERSION)"
 
 # --- latest-version sources ---
 npm_latest() {  # $1 = npm package name
@@ -118,6 +119,8 @@ echo ""
 echo "GitHub-release binaries:"
 check "node"            "NODE_VERSION"         "${NODE_VERSION}"         "$(node_latest "${NODE_VERSION}")"
 check "code-server"     "CODE_SERVER_VERSION"  "${CODE_SERVER_VERSION}"  "$(gh_latest coder/code-server)"
+# Infinitary app: newest stable GitHub release tag of infinitary-labs/infinitary-apps.
+check "infinitary"      "INFINITARY_VERSION"   "${INFINITARY_VERSION}"   "$(gh_latest infinitary-labs/infinitary-apps)"
 
 # --- --fix: rewrite versioned ARG lines in place ---
 if [ "$FIX" -ne 1 ]; then

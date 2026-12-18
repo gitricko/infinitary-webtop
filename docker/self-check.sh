@@ -8,7 +8,7 @@
 #
 # Behavioural env vars (thresholds only):
 #   INFINITARY_WEBTOP_SKIP_CHECKS      — comma-separated check names to skip
-#     (services, tailscale, disk — `services` also skips the SSH auth-state
+#     (services, infinitary, models, tailscale, disk — `services` also skips the SSH auth-state
 #     invariant, which is enforced in the Services section next to the :22 probe)
 #   INFINITARY_WEBTOP_DISK_WARN_PCT    — disk % threshold for warning (default: 85)
 #   INFINITARY_WEBTOP_CRITICAL_SERVICES — space-separated ports whose failure →
@@ -347,6 +347,36 @@ if ! should_skip "services"; then
     echo "   (sshd not provisioned — ${SSHD_AUTH_CFG} absent, auth invariant not enforced)"
   fi
 
+else
+  echo "   (skipped)"
+fi
+
+# ── 1b. Infinitary ─────────────────────────────────────────────────────────
+# The baked Infinitary app (docker/start-infinitary.sh) listens on an ephemeral
+# loopback port of its own — there is NO fixed port to probe — so this is a
+# process check on the app's `run` marker (`~/.local/share/infinitary/run.json`,
+# written by `infinitary run` while it runs): the pid it names must be alive.
+# WARNING only, never critical: a fresh container where no subscription is
+# connected yet has no running first mate, and the README contract is that boot
+# succeeds regardless (same stance as Tailscale below).
+section "Infinitary"
+
+if ! should_skip "infinitary"; then
+  INF_DATA_DIR="${HOME%/}/.local/share/infinitary"
+  INF_RUN_MARKER="$INF_DATA_DIR/run.json"
+  if [ ! -f "$INF_RUN_MARKER" ]; then
+    _warn "Run" "no run marker yet ($INF_RUN_MARKER) — app not started or never joined (start-infinitary.sh may still be booting)"
+    json_add "infinitary" "warn" "no run marker; app not running" "{\"marker\":\"absent\"}"
+  else
+    INF_RUN_PID="$(jq -r '.pid // empty' "$INF_RUN_MARKER" 2>/dev/null || true)"
+    if [ -n "$INF_RUN_PID" ] && kill -0 "$INF_RUN_PID" 2>/dev/null; then
+      _ok "Run" "infinitary run alive (pid $INF_RUN_PID)"
+      json_add "infinitary" "ok" "run marker present, pid alive" "{\"pid\":${INF_RUN_PID}}"
+    else
+      _warn "Run" "run marker present but pid ${INF_RUN_PID:-?} is not alive — app stopped or crash-looping (see /tmp/infinitary.log)"
+      json_add "infinitary" "warn" "run marker pid not alive" "{\"pid\":${INF_RUN_PID:-0}}"
+    fi
+  fi
 else
   echo "   (skipped)"
 fi
