@@ -46,7 +46,7 @@ RUN npm install -g "pnpm@${PNPM_VERSION}" \
     && echo "Pinned commit: ${ACTUAL_SHA} (tag v${INFINITARY_VERSION})" \
     && cd /opt/infinitary-src \
     && pnpm install --frozen-lockfile \
-    && time pnpm build \
+    && pnpm build \
     && rm -rf /opt/infinitary-src/.git
 # An honest record of what the build made and how big it is (PR evidence:
 # build time is the CI job's own duration; this is the size delta).
