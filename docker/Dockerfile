@@ -28,23 +28,27 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 # installed (triage: no tmux in this image, nothing kept needs socat).
 # polkitd + libfuse2t64 are hard Depends of the Infinitary .deb that the
 # webtop base does not ship (everything else in its Depends — xvfb included —
-# comes from the base), so the `apt-get install ./infinitary-*.deb` below
-# resolves with no apt lists present. The .deb is downloaded from the pinned
-# GitHub release and installed in ONE RUN layer (apt lists must still exist for
-# the install), then cache-cleaned in the same layer so neither the .deb nor
-# the lists survive into the image.
+# comes from the base), so the `apt-get install /tmp/infinitary.deb` below
+# resolves with no apt lists present. The .deb is downloaded from the vendor's
+# release CDN (the same downloads.getinfinitary.com host the official
+# downloads page links; its GitHub-releases mirror intermittently 404'd from
+# the CI runner), checksum-verified against the release's published SHA-256,
+# and installed in ONE RUN layer (apt lists must still exist for the install),
+# then cache-cleaned in the same layer so neither the .deb nor the lists
+# survive into the image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git zsh jq net-tools iputils-ping \
     htop ripgrep gh remmina \
     polkitd libfuse2t64 \
     && INFINITARY_ARCH="${TARGETARCH:-amd64}"; \
     case "${INFINITARY_ARCH}" in \
-      amd64) INFINITARY_DEB_ARCH=amd64 ;; \
-      arm64) INFINITARY_DEB_ARCH=arm64 ;; \
+      amd64) INFINITARY_DEB_ARCH=amd64; INFINITARY_DEB_SHA=8884ba00f44db432d361c50e57fd92599630845707bdc5ce315e4d95cfa5e159 ;; \
+      arm64) INFINITARY_DEB_ARCH=arm64; INFINITARY_DEB_SHA=df31e93c6e07b335c844d37a1336c1aa3f064044cd2a787f4ee1c1990c58b491 ;; \
       *) echo "Unsupported TARGETARCH for the Infinitary .deb: ${INFINITARY_ARCH}" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /tmp/infinitary.deb \
-      "https://github.com/infinitary-labs/infinitary-apps/releases/download/v${INFINITARY_VERSION}/infinitary-${INFINITARY_VERSION}-linux-${INFINITARY_DEB_ARCH}.deb"; \
+      "https://downloads.getinfinitary.com/releases/v${INFINITARY_VERSION}/infinitary-${INFINITARY_VERSION}-linux-${INFINITARY_DEB_ARCH}.deb"; \
+    echo "${INFINITARY_DEB_SHA}  /tmp/infinitary.deb" | sha256sum -c -; \
     apt-get install -y --no-install-recommends /tmp/infinitary.deb; \
     rm -f /tmp/infinitary.deb; \
     rm -rf /var/lib/apt/lists/*

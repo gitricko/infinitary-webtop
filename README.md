@@ -98,7 +98,7 @@ make colima-stop
 
 ## The Infinitary app (baked in)
 
-The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image: the Dockerfile downloads the `.deb` from the pinned [GitHub release](https://github.com/infinitary-labs/infinitary-apps) (`ARG INFINITARY_VERSION` — the single source of truth, same as every other pin here) and installs it at build time. There is nothing to `docker cp` and no manual install step.
+The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image: the Dockerfile downloads the `.deb` from the vendor's release CDN (`ARG INFINITARY_VERSION` — the single source of truth, same as every other pin here), verifies it against the release's published SHA-256, and installs it at build time. There is nothing to `docker cp` and no manual install step.
 
 On container boot, `docker/start-infinitary.sh` starts it the way the app's own headless docs describe — `infinitary run`, windowless, under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. Its state lives in `~/.local/share/infinitary` on the persistent `/config` volume, so sign-ins and saved work survive restarts and image upgrades.
 

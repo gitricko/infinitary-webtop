@@ -83,7 +83,7 @@ A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINE
 
 ### 🏠 Infinitary App — baked in, no fixed port
 
-The [Infinitary](https://getinfinitary.com/downloads/) desktop app, installed pinned (`INFINITARY_VERSION`) from its GitHub release `.deb` at image build time. `docker/start-infinitary.sh` starts it at boot as `infinitary run` (windowless, the app's own headless mode) under a flock-guarded supervisor loop, so it never blocks boot and restarts on crashes. Its task channel listens on an ephemeral loopback port — nothing to map or probe; control it from the Infinitary desktop app on another computer via `infinitary link`. State persists in `~/.local/share/infinitary` on the `/config` volume. The package's in-place updater is stubbed out in the image so the running version stays the pinned one.
+The [Infinitary](https://getinfinitary.com/downloads/) desktop app, installed pinned (`INFINITARY_VERSION`) from its release `.deb` (vendor CDN, SHA-256-verified against the [GitHub release](https://github.com/infinitary-labs/infinitary-apps) checksums) at image build time. `docker/start-infinitary.sh` starts it at boot as `infinitary run` (windowless, the app's own headless mode) under a flock-guarded supervisor loop, so it never blocks boot and restarts on crashes. Its task channel listens on an ephemeral loopback port — nothing to map or probe; control it from the Infinitary desktop app on another computer via `infinitary link`. State persists in `~/.local/share/infinitary` on the `/config` volume. The package's in-place updater is stubbed out in the image so the running version stays the pinned one.
 
 ### 🔑 SSHD — Port 22 (host 2222)
 
