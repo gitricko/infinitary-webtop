@@ -29,13 +29,13 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 # polkitd + libfuse2t64 are hard Depends of the Infinitary .deb that the
 # webtop base does not ship (everything else in its Depends — xvfb included —
 # comes from the base), so the `apt-get install /tmp/infinitary.deb` below
-# resolves with no apt lists present. The .deb is downloaded from the vendor's
-# release CDN (the same downloads.getinfinitary.com host the official
-# downloads page links; its GitHub-releases mirror intermittently 404'd from
-# the CI runner), checksum-verified against the release's published SHA-256,
-# and installed in ONE RUN layer (apt lists must still exist for the install),
-# then cache-cleaned in the same layer so neither the .deb nor the lists
-# survive into the image.
+# resolves with no apt lists present. The .deb is downloaded (vendor CDN
+# first, GitHub release as fallback — BOTH intermittently 404'd from the CI
+# runner in Dec 2026 while serving fine everywhere else, so the download is
+# retried across both hosts with backoff), checksum-verified against the
+# release's published SHA-256, and installed in ONE RUN layer (apt lists must
+# still exist for the install), then cache-cleaned in the same layer so
+# neither the .deb nor the lists survive into the image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git zsh jq net-tools iputils-ping \
     htop ripgrep gh remmina \
@@ -46,9 +46,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       arm64) INFINITARY_DEB_ARCH=arm64; INFINITARY_DEB_SHA=df31e93c6e07b335c844d37a1336c1aa3f064044cd2a787f4ee1c1990c58b491 ;; \
       *) echo "Unsupported TARGETARCH for the Infinitary .deb: ${INFINITARY_ARCH}" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/infinitary.deb \
-      "https://downloads.getinfinitary.com/releases/v${INFINITARY_VERSION}/infinitary-${INFINITARY_VERSION}-linux-${INFINITARY_DEB_ARCH}.deb"; \
-    echo "${INFINITARY_DEB_SHA}  /tmp/infinitary.deb" | sha256sum -c -; \
+    INFINITARY_DEB="infinitary-${INFINITARY_VERSION}-linux-${INFINITARY_DEB_ARCH}.deb"; \
+    INFINITARY_URLS="https://downloads.getinfinitary.com/releases/v${INFINITARY_VERSION}/${INFINITARY_DEB} https://github.com/infinitary-labs/infinitary-apps/releases/download/v${INFINITARY_VERSION}/${INFINITARY_DEB}"; \
+    INFINITARY_OK=0; \
+    for INFINITARY_HOST_TRY in 1 2 3 4; do \
+      for INFINITARY_URL in ${INFINITARY_URLS}; do \
+        echo "Infinitary .deb: try ${INFINITARY_HOST_TRY} ${INFINITARY_URL}"; \
+        rm -f /tmp/infinitary.deb; \
+        if curl -fsSL --connect-timeout 20 --retry 2 --retry-delay 5 -o /tmp/infinitary.deb "${INFINITARY_URL}" \
+           && echo "${INFINITARY_DEB_SHA}  /tmp/infinitary.deb" | sha256sum -c -; then \
+          INFINITARY_OK=1; break; \
+        fi; \
+        echo "Infinitary .deb: failed (download or checksum) from ${INFINITARY_URL}"; \
+      done; \
+      [ "${INFINITARY_OK}" = 1 ] && break; \
+      sleep 30; \
+    done; \
+    [ "${INFINITARY_OK}" = 1 ] || { echo "Could not fetch the Infinitary .deb (v${INFINITARY_VERSION}, ${INFINITARY_DEB_ARCH}) from any mirror" >&2; exit 1; }; \
     apt-get install -y --no-install-recommends /tmp/infinitary.deb; \
     rm -f /tmp/infinitary.deb; \
     rm -rf /var/lib/apt/lists/*
