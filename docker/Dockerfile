@@ -33,7 +33,8 @@ FROM node:${NODE_VERSION}-slim AS infinitary-build
 ARG INFINITARY_VERSION
 ARG INFINITARY_SHA
 ARG PNPM_VERSION
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git ca-certificates python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install -g "pnpm@${PNPM_VERSION}" \
     && git clone --depth 1 --branch "v${INFINITARY_VERSION}" \
