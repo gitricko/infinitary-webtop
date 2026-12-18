@@ -82,12 +82,17 @@ fi
         # Record the exact launch line: CI's option-B evidence reads it back
         # (unpackaged = the electron binary + the out/main entry as defaultApp;
         # no packaged marker anywhere on the line).
-        echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') starting '$INF_ELECTRON $INF_MAIN run --no-sandbox'" >> "$INF_INIT_LOG"
+        echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') starting '$INF_ELECTRON --no-sandbox $INF_MAIN run'" >> "$INF_INIT_LOG"
         # ELECTRON_RUN_AS_NODE must NOT be set (it would make Electron a bare
         # node); APPIMAGE must NOT be set (it only rewords the packaged dialog,
         # but keeping it unset keeps the unpackaged story exact).
+        # The Chromium switch goes BEFORE the app entry: Electron reads its
+        # own switches from argv up to the entry, and the app's `run` command
+        # parser (runCommand.ts runOptions) accepts ONLY --settings/--agent
+        # after `run` - a --no-sandbox after it prints the usage and exits 2
+        # (CI run 50406621873 caught exactly that crash-loop).
         env -u ELECTRON_RUN_AS_NODE -u APPIMAGE \
-            "$INF_ELECTRON" "$INF_MAIN" run --no-sandbox >> "$INF_INIT_LOG" 2>&1
+            "$INF_ELECTRON" --no-sandbox "$INF_MAIN" run >> "$INF_INIT_LOG" 2>&1
         rc=$?
         echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') electron exited (rc=$rc), restarting in ${INF_INIT_RESTART_DELAY}s" >> "$INF_INIT_LOG"
         # Bounded backoff so a crash-looping app cannot spin hot.

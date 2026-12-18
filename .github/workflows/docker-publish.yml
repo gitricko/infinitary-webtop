@@ -215,6 +215,22 @@ jobs:
               echo "FAIL: command line does not run out/main/index.js (the source build)"
               exit 1
             fi
+            # The run must be ALIVE at assertion time: a crash-looping app
+            # (e.g. a rejected command line) would otherwise pass an absence
+            # grep on an empty log. The run marker's pid must exist AND the
+            # log must show no exit since the last start line.
+            if [ -n "${RUN_PID:-}" ] && ! kill -0 "$RUN_PID" 2>/dev/null; then
+              echo "FAIL: the run marker's pid ${RUN_PID} is not alive - crash-looping"
+              tail -20 /tmp/infinitary.log || true
+              exit 1
+            fi
+            LAST_START_LINE=$(grep -n "starting" /tmp/infinitary.log | tail -1 | cut -d: -f1)
+            LAST_EXIT_LINE=$(grep -n "exited (rc=" /tmp/infinitary.log | tail -1 | cut -d: -f1)
+            if [ -n "${LAST_EXIT_LINE:-}" ] && [ -n "${LAST_START_LINE:-}" ] && [ "$LAST_EXIT_LINE" -gt "$LAST_START_LINE" ]; then
+              echo "FAIL: the app exited after its last start - crash-looping"
+              tail -20 /tmp/infinitary.log || true
+              exit 1
+            fi
             if [ -z "$CMDLINE" ]; then
               echo "WARN: no command line readable to assert on (process may have restarted between probes) - the recorded launch line above is the evidence"
               grep "starting" /tmp/infinitary.log | tail -1 | grep -q "out/main/index.js" || { echo "FAIL: recorded launch line is not the source-build path"; exit 1; }
