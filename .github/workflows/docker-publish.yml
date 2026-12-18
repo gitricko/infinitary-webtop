@@ -90,11 +90,13 @@ jobs:
         run: |
           # Timestamps around the build: the option-B experiment (issue #11)
           # weighs this source build's cost against the .deb path - the delta
-          # lands in the PR body from these job-log numbers.
-          echo "IMAGE_BUILD_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          # lands in the PR body from these job-log numbers. (date +%s%N for
+          # nanoseconds: a plain second-granularity delta can read 0 and the
+          # arithmetic below must not divide by a same-second build.)
+          BUILD_START_NS=$(date +%s%N)
           docker build -f ./docker/Dockerfile -t infinitary-webtop:test ./docker
-          echo "IMAGE_BUILD_END_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-          echo "Docker image build took $(( $(date +%s) - ${IMAGE_BUILD_START_EPOCH} ))s"
+          BUILD_END_NS=$(date +%s%N)
+          echo "Docker image build took $(( (BUILD_END_NS - BUILD_START_NS) / 100000000 ))s ($(( (BUILD_END_NS - BUILD_START_NS) / 1000000 ))ms)"
 
       - name: Test Docker image
         run: |
