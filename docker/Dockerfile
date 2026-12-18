@@ -40,16 +40,32 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 # (Dockerfile ARGs declared before the first FROM are not in scope inside a
 # stage otherwise - CI runs 50186890221/50189080998/50191104654 died on
 # empty ${INFINITARY_VERSION} expansions in the URL because of this).
+# TARGETARCH is redeclared here for the same reason, and the .deb download
+# FAILS THE BUILD when the resolved arch is neither amd64 nor arm64: the
+# multi-arch push once behaved as amd64 on its arm64 leg: run 50263182505's
+# linux/arm64 build fetched the AMD64 .deb URL, pulled amd64 apt lists, and
+# unpacked infinitary:amd64 - the build never errored on the wrong-arch
+# package itself, dpkg only rejected it on the python3:amd64 dependency
+# because the base rootfs was arm64, and the NEXT step then failed on a
+# missing /opt/infinitary, hiding the real cause. The case guard below is
+# now a hard fail-closed check: an arch that is not amd64 or arm64 stops the
+# build BEFORE any download, and the arm64 pin only ever receives the arm64
+# .deb (its sha256 is arch-specific, so a wrong-arch file cannot pass it).
+# The arm64 .deb (df31e93c...) was verified directly with dpkg -c: same
+# /opt/infinitary layout as amd64, updater at
+# /opt/infinitary/resources/updater/infinitary-update, launcher postinst at
+# /usr/bin/infinitary - start-infinitary.sh's path holds on BOTH arches.
 ARG INFINITARY_VERSION
+ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git zsh jq net-tools iputils-ping \
     htop ripgrep gh remmina \
     polkitd libfuse2t64 \
-    && INFINITARY_ARCH="${TARGETARCH:-amd64}"; \
+    && INFINITARY_ARCH="${TARGETARCH:-}"; \
     case "${INFINITARY_ARCH}" in \
       amd64) INFINITARY_DEB_ARCH=amd64; INFINITARY_DEB_SHA=8884ba00f44db432d361c50e57fd92599630845707bdc5ce315e4d95cfa5e159 ;; \
       arm64) INFINITARY_DEB_ARCH=arm64; INFINITARY_DEB_SHA=df31e93c6e07b335c844d37a1336c1aa3f064044cd2a787f4ee1c1990c58b491 ;; \
-      *) echo "Unsupported TARGETARCH for the Infinitary .deb: ${INFINITARY_ARCH}" >&2; exit 1 ;; \
+      *) echo "Unsupported TARGETARCH for the Infinitary .deb: '${INFINITARY_ARCH}' (must be amd64 or arm64; refusing to guess)" >&2; exit 1 ;; \
     esac; \
     INFINITARY_DEB="infinitary-${INFINITARY_VERSION}-linux-${INFINITARY_DEB_ARCH}.deb"; \
     INFINITARY_URLS="https://downloads.getinfinitary.com/releases/v${INFINITARY_VERSION}/${INFINITARY_DEB} https://github.com/infinitary-labs/infinitary-apps/releases/download/v${INFINITARY_VERSION}/${INFINITARY_DEB}"; \
@@ -81,8 +97,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # version by rebuilding (make check-deps-fix + make dev), the distro-package
 # way. The stub is removed together with the package on image rebuilds since
 # it lives under /opt/infinitary.
-RUN printf '#!/bin/sh\n# Baked into the infinitary-webtop image (docker/Dockerfile): the app runs at the version the image pins (ARG INFINITARY_VERSION).\necho "Infinitary in-place update is disabled in this image; rebuild the image for a new version." >&2\nexit 3\n' > /opt/infinitary/resources/updater/infinitary-update; \
-    chmod 0755 /opt/infinitary/resources/updater/infinitary-update
+#
+# Guarded, because this hardening is not worth failing an image build over:
+# if the updater dir is absent (the package layout changed, or a non-deb
+# fallback lands the app elsewhere), warn and continue - the in-place updater
+# simply stays live. Run 50263182505 hit the failure mode on the arm64 leg:
+# its step-3 install had failed (amd64 .deb on an arm64 rootfs), so no
+# /opt/infinitary existed and this step died with a bare "Directory
+# nonexistent". The step-3 case guard above is the actual fix; this guard
+# stops a future layout drift from re-breaking the build here.
+RUN if [ -d /opt/infinitary/resources/updater ]; then \
+      printf '#!/bin/sh\n# Baked into the infinitary-webtop image (docker/Dockerfile): the app runs at the version the image pins (ARG INFINITARY_VERSION).\necho "Infinitary in-place update is disabled in this image; rebuild the image for a new version." >&2\nexit 3\n' > /opt/infinitary/resources/updater/infinitary-update; \
+      chmod 0755 /opt/infinitary/resources/updater/infinitary-update; \
+    else \
+      echo "warn: /opt/infinitary/resources/updater not found - Infinitary in-place updater NOT disabled (the app may update itself past the pinned version)" >&2; \
+    fi
 
 # Install pinned code-server standalone into /usr/local (hermes-webtop symlinks).
 ARG CODE_SERVER_VERSION
