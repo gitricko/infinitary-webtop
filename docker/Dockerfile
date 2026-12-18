@@ -36,6 +36,11 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 # release's published SHA-256, and installed in ONE RUN layer (apt lists must
 # still exist for the install), then cache-cleaned in the same layer so
 # neither the .deb nor the lists survive into the image.
+# NOTE: the ARGs must be redeclared inside the stage to see the global values
+# (Dockerfile ARGs declared before the first FROM are not in scope inside a
+# stage otherwise - CI runs 50186890221/50189080998/50191104654 died on
+# empty ${INFINITARY_VERSION} expansions in the URL because of this).
+ARG INFINITARY_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git zsh jq net-tools iputils-ping \
     htop ripgrep gh remmina \
