@@ -34,14 +34,24 @@
 # a second launch while one holds the data folder exits with "already open",
 # so a re-run of this script is harmless.
 #
-# Persistence: the unpackaged run opens the SAME data folder as the installed
-# app - <appData>/infinitary, i.e. ~/.local/share/infinitary for user abc
-# (userDataDir.ts: an unpackaged, non-isolated run takes the release flavor's
-# folder; docs/saved-data-compatibility.md "A run from source") - and
-# $HOME is on the persistent /config volume, so sign-ins, the first mate and
-# saved work survive restarts and image upgrades. The app keeps a rollback
-# copy of the record in before-source-run/ inside the folder when this build
-# changes how it is saved (keepRecordBeforeSourceRun).
+# Persistence: the run opens the SAME data folder as the installed app,
+# named EXPLICITLY with INFINITARY_USER_DATA_DIR=<home>/.local/share/infinitary
+# (docs/saved-data-compatibility.md "A run from source"; userDataDir.ts
+# userDataChoice). $HOME is on the persistent /config volume, so sign-ins,
+# the first mate and saved work survive restarts and image upgrades. The app
+# keeps a rollback copy of the record in before-source-run/ inside the folder
+# when this build changes how it is saved (keepRecordBeforeSourceRun).
+#
+# WHY THE DATA DIR IS NAMED, NOT IMPLIED: an unpackaged run only takes the
+# release folder when its package.json stamps it the release - otherwise it
+# opens the dev folder (~/.local/share/infinitary-dev), which would fork the
+# person's data in two (installed app on one folder, this run on the other).
+# The checkout at the pinned tag v0.8.19 carries no build-flavor stamp and
+# Electron's default-app resolution leaves the appPath's package name
+# ambiguous (CI run 50421513856: the run started clean but its run marker
+# never appeared at the release folder). Naming the folder makes the choice
+# exact and independent of that ambiguity, and the single-instance lock still
+# refuses a second app on the same folder.
 #
 # The app's task channel (infinitary-axi and friends) listens on an ephemeral
 # loopback port of its own - there is NO fixed port to expose or probe - so
@@ -82,7 +92,7 @@ fi
         # Record the exact launch line: CI's option-B evidence reads it back
         # (unpackaged = the electron binary + the out/main entry as defaultApp;
         # no packaged marker anywhere on the line).
-        echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') starting '$INF_ELECTRON --no-sandbox $INF_MAIN run'" >> "$INF_INIT_LOG"
+        echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') starting 'INFINITARY_USER_DATA_DIR=$HOME/.local/share/infinitary $INF_ELECTRON --no-sandbox $INF_MAIN run'" >> "$INF_INIT_LOG"
         # ELECTRON_RUN_AS_NODE must NOT be set (it would make Electron a bare
         # node); APPIMAGE must NOT be set (it only rewords the packaged dialog,
         # but keeping it unset keeps the unpackaged story exact).
@@ -92,6 +102,7 @@ fi
         # after `run` - a --no-sandbox after it prints the usage and exits 2
         # (CI run 50406621873 caught exactly that crash-loop).
         env -u ELECTRON_RUN_AS_NODE -u APPIMAGE \
+            INFINITARY_USER_DATA_DIR="$HOME/.local/share/infinitary" \
             "$INF_ELECTRON" --no-sandbox "$INF_MAIN" run >> "$INF_INIT_LOG" 2>&1
         rc=$?
         echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') electron exited (rc=$rc), restarting in ${INF_INIT_RESTART_DELAY}s" >> "$INF_INIT_LOG"
