@@ -302,29 +302,65 @@ fi
 # Seed through the app's own module. NODE_PATH points at the app's
 # node_modules so `require("better-sqlite3")` resolves the SAME build the
 # app loads (its Node-API addon was compiled for the app's Electron/Node).
-NODE_PATH="$(dirname "$BETTER_SQLITE3")" \
-BETTER_SQLITE3_DIR="$BETTER_SQLITE3" \
-DB_PATH="$DB" \
-FORCE="$FORCE" \
-SEED_JSON="$SEED_JSON" \
-node -e '
+# The body is a quoted heredoc, not `node -e '...'`: inside a single-quoted
+# shell argument bash cannot escape a single quote, and this JS needs them
+# (SQL string literals). A <<'JS' heredoc passes the body through verbatim.
+cat > /tmp/ivw-seed-rows.js <<'JS'
 const Database = require(process.env.BETTER_SQLITE3_DIR);
-const db = new Database(process.env.DB_PATH);
-db.pragma("journal_mode = WAL");
-db.pragma("foreign_keys = ON");
+const { existsSync } = require("node:fs");
+
+// Do NOT create the settings table here, and do NOT create the database.
+//
+// Opening with better-sqlite3 CREATES the file, and a file with tables but no
+// schema_migrations is one the app refuses to open at all:
+//
+//   schemaHistoryKnown (src/core/storage/db.ts)
+//     if (!hasHistory) return !hasAnyTable;  // <- a lone settings table fails this
+//   assertSavedDataCompatible -> UnsupportedSavedDataError("database")
+//
+// That guard runs BEFORE any migration, so the table can never be created from
+// here. Pre-creating it made every launch die with rc=65, "This version cannot
+// open your saved work" (CI run 50544720664) - worse than not seeding.
+//
+// So: no file, no tables. The app creates and migrates the whole schema on its
+// first open (recording each version in schema_migrations), and the boot script
+// applies the rows AFTER that. Until then there is nothing to seed into.
+if (!existsSync(process.env.DB_PATH)) {
+  console.log(
+    `seed-infinitary-settings: ${process.env.DB_PATH} does not exist yet - ` +
+      "the app creates and migrates it on its first open; " +
+      "the settings rows will be applied after that (not creating it here)",
+  );
+  process.exit(3);
+}
+
+const ro = new Database(process.env.DB_PATH, { readonly: true });
 
 const seed = JSON.parse(process.env.SEED_JSON);
 const force = process.env.FORCE === "1";
 
-// The app creates + migrates the schema on its first open; a fresh file has
-// no tables yet. Create the settings table exactly as migrations.ts does
-// (CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)) so the
-// seed can land before the first open; the app migration is idempotent
-// (CREATE TABLE IF NOT EXISTS) and will not fight it.
-db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+// The settings table only exists once the app has migrated. Read-only above
+// would refuse a write, so reopen writable ONLY once the table is known to
+// exist - i.e. only once the app has already accepted this folder.
+const hasSettings = ro
+  .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
+  .get();
+if (!hasSettings) {
+  ro.close();
+  console.log(
+    `seed-infinitary-settings: no settings table yet in ${process.env.DB_PATH} - ` +
+      "the app has not migrated it; the rows will be applied after that",
+  );
+  process.exit(3);
+}
+ro.close();
 
+const rw = new Database(process.env.DB_PATH);
+rw.pragma("journal_mode = WAL");
+rw.pragma("foreign_keys = ON");
+const db = rw;
 const upsert = db.prepare(
-  "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
 );
 const exists = db.prepare("SELECT 1 FROM settings WHERE key = ?");
 
@@ -336,7 +372,18 @@ for (const [key, value] of Object.entries(seed)) {
 }
 db.close();
 console.log(`seed-infinitary-settings: wrote ${written} row(s), kept ${kept} existing row(s) in ${process.env.DB_PATH}`);
-' || die "seeding failed"
+JS
 
-echo "seed-infinitary-settings: done. The app applies migrations on its first open;"
-echo "seed-infinitary-settings: settings rows survive (they are data, not schema)."
+NODE_PATH="$(dirname "$BETTER_SQLITE3")" \
+BETTER_SQLITE3_DIR="$BETTER_SQLITE3" \
+DB_PATH="$DB" \
+FORCE="$FORCE" \
+SEED_JSON="$SEED_JSON" \
+node /tmp/ivw-seed-rows.js
+seed_rc=$?
+if [ "$seed_rc" -eq 3 ]; then
+  # Not an error: the app has not created its schema yet. start-infinitary.sh
+  # treats this as "apply the rows after the first open" and carries on.
+  exit 3
+fi
+[ "$seed_rc" -eq 0 ] || die "seeding failed"

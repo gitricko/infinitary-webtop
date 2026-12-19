@@ -97,10 +97,16 @@ fi
 #
 # The rows go through the app's own runtime because better-sqlite3 is a
 # Node-API addon the build stage compiled against ELECTRON's ABI, which the
-# image's system node cannot necessarily load. The seed script refuses while
-# the app runs (run.json's pid), keeps existing rows and existing files unless
-# --force, and exits 0 when there is nothing to do - so a restart is a no-op
-# and a container that has since connected its own is never clobbered.
+# image's system node cannot necessarily load.
+#
+# The ACCOUNT STORE goes first (plain files - the app attaches them at boot).
+# The DB ROWS cannot: the app's compatibility guard refuses a database that has
+# tables but no schema_migrations (schemaHistoryKnown, src/core/storage/db.ts),
+# and the guard runs BEFORE any migration. So a pre-boot seed must not create
+# the settings table at all - CI run 50544720664 crash-looped every launch with
+# rc=65 "This version cannot open your saved work" when it did. The app creates
+# and migrates the schema on its first open, and the rows are applied AFTER
+# that (below, once firstmate.db has a settings table).
 echo "[start-infinitary] Seeding Infinitary's connection + settings rows (idempotent)..."
 mkdir -p /config/.config/infinitary
 chown -R abc:abc /config/.config/infinitary
@@ -109,13 +115,23 @@ if runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /co
     # Prefixed into the boot log so CI can assert the seed ran (it greps the
     # container log for these lines); the raw seed output goes to its own file.
     sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG"
-    echo "[start-infinitary] settings rows seeded."
+    echo "[start-infinitary] connection + settings rows seeded."
 else
-    # Not fatal: the app still starts, and without these rows it shows the
-    # first-run gate instead of going straight to the first mate. Loud, but
-    # never a dead boot (the README's boot contract).
-    sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG" || true
-    echo "[start-infinitary] WARNING: seeding failed - the app will start at its first-run gate instead of pre-configured (see the seed lines above)." >&2
+    rc=$?
+    # rc=3 is the expected first-boot answer: the app has not created the
+    # schema yet, so there is nothing to seed into and nothing to create.
+    # The account store still installed, and the rows are applied after the
+    # app's first open below.
+    if [ "$rc" -eq 3 ]; then
+        sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG" || true
+        echo "[start-infinitary] schema not created yet (first boot) - the settings rows will be applied after the app's first open."
+    else
+        # Not fatal: the app still starts, and without these rows it shows the
+        # first-run gate instead of going straight to the first mate. Loud, but
+        # never a dead boot (the README's boot contract).
+        sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG" || true
+        echo "[start-infinitary] WARNING: seeding failed - the app will start at its first-run gate instead of pre-configured (see the seed lines above)." >&2
+    fi
 fi
 
 echo "[start-infinitary] Starting Infinitary (windowless run, source build)..."
@@ -134,6 +150,10 @@ INF_INIT_LOG="/tmp/infinitary.log"
 INF_INIT_LOCK="/tmp/infinitary.lock"
 INF_INIT_SUPERVISOR_LOG="/tmp/infinitary-supervisor.log"
 INF_INIT_RESTART_DELAY="${INF_INIT_RESTART_DELAY:-5}"
+# Marker for "the settings rows have been applied since the app created its
+# schema" (see the loop below). Lives in /tmp: it is a boot-time hint, not
+# user data, and the row seed is idempotent anyway.
+INF_ROWS_APPLIED="/tmp/infinitary-rows-applied"
 
 # Fail loudly at boot (into the log) if the baked build is missing - a silent
 # supervisor loop would otherwise retry a path that can never appear.
@@ -168,6 +188,23 @@ fi
             "$INF_ELECTRON" --no-sandbox "$INF_MAIN" run >> "$INF_INIT_LOG" 2>&1
         rc=$?
         echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') electron exited (rc=$rc), restarting in ${INF_INIT_RESTART_DELAY}s" >> "$INF_INIT_LOG"
+
+        # Apply the settings rows the FIRST time the app has created its
+        # schema. The pre-launch seed cannot: the app's compatibility guard
+        # refuses a DB with tables but no schema_migrations, and that guard
+        # runs before any migration, so the settings table can only exist once
+        # the app itself has migrated. Once firstmate.db has a settings table
+        # this becomes a no-op (every row already exists), so attempting it on
+        # every pass is safe.
+        if [ ! -f "$INF_ROWS_APPLIED" ]; then
+            if runuser -l abc -c \
+                "HOME=$HOME /usr/local/bin/seed-infinitary --data-dir $HOME/.config/infinitary --no-accounts" \
+                >> "$INF_INIT_LOG" 2>&1; then
+                touch "$INF_ROWS_APPLIED"
+                echo "[start-infinitary] settings rows applied after the app's first open." >> "$INF_INIT_LOG"
+            fi
+        fi
+
         # Bounded backoff so a crash-looping app cannot spin hot.
         sleep "$INF_INIT_RESTART_DELAY"
     done

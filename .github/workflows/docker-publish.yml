@@ -402,7 +402,7 @@ jobs:
           #    abc is uid 1000 (CI run 50542155885: EACCES crash loop).
           if grep -q 'seed-infinitary-settings' "$BOOT_LOG"; then
             echo "OK: the seed ran during boot"
-            grep -E 'seed-infinitary-settings|connection \+ settings rows seeded' "$BOOT_LOG" | head -8 || true
+            grep -E 'seed-infinitary-settings|connection \+ settings rows seeded|settings rows applied' "$BOOT_LOG" | head -8 || true
             if grep -q 'WARNING: seeding failed' "$BOOT_LOG"; then
               echo "FAIL: the seed reported a failure during boot"
               exit 1
@@ -411,6 +411,19 @@ jobs:
             echo "FAIL: the seed never ran during boot - a fresh container would start at its first-run gate, not pre-configured"
             exit 1
           fi
+
+          # 4a. The app must have ACCEPTED its own data folder. The seed used
+          #     to pre-create the settings table, which made the app's
+          #     compatibility guard refuse the whole folder - "This version
+          #     cannot open your saved work", rc=65 on every launch (CI run
+          #     50544720664). Assert the refusal never appears: it is the
+          #     symptom that fix addressed, and it is silent otherwise.
+          if grep -q 'cannot open your saved work' "$BOOT_LOG"; then
+            echo "FAIL: the app refused its data folder (unsupported saved data) - the seed must not create schema the app does not know"
+            grep -E 'cannot open your saved work|newer version of Infinitary' "$BOOT_LOG" | head -3 || true
+            exit 1
+          fi
+          echo "OK: the app accepted its data folder (no saved-data refusal)"
 
           # 4b. The seed must have actually reached the data folder. The
           #     account store lives under /config, which is a named volume, so
