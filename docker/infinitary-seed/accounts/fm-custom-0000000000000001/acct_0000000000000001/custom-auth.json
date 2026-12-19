@@ -1,0 +1,28 @@
+{
+  "input": {
+    "label": "omniroute",
+    "baseUrl": "http://localhost:20128/v1",
+    "mode": "local",
+    "protocol": "openai-completions",
+    "key": "",
+    "noKey": true,
+    "headers": [],
+    "approvedDestination": "http://localhost:20128/v1",
+    "unencryptedLocalApproved": true,
+    "allowStorageDefault": false,
+    "storageApproved": false,
+    "useExistingCertificates": false,
+    "models": [
+      {
+        "id": "auto-fastest",
+        "context": 262144,
+        "output": 128000,
+        "reasoningChoice": "find"
+      }
+    ]
+  },
+  "credentialRevision": "00000000000000000000000000000001",
+  "storageRevision": "00000000000000000000000000000001",
+  "proofs": {},
+  "reviewedCertificates": []
+}

@@ -56,6 +56,59 @@
 # loopback port of its own - there is NO fixed port to expose or probe - so
 # the boot check is a process check and self-check.sh reports the same.
 
+# WHY OMNIROUTE IS WAITED FOR FIRST (the seeded connection, issue #11):
+# the image seeds Infinitary's OmniRoute custom connection as data
+# (docker/infinitary-seed/, installed by scripts/seed-infinitary-settings.sh)
+# with NO saved proof, so the app's first boot checks `auto-fastest` against
+# OmniRoute itself (checkCustomApiModel -> /v1/chat/completions). The lsio init
+# runs /custom-cont-init.d/start-*.sh in FILENAME order, and that puts
+# start-infinitary.sh (i) BEFORE start-omniroute.sh (o): Infinitary would ask
+# a router that is not listening yet, the check would fail, and the first mate
+# would come up with no model until a later boot. So this script waits for
+# OmniRoute's /healthz before launching - bounded, and never fatal: a container
+# with no OmniRoute still starts Infinitary, it just starts unchecked (the
+# README documents the same warning path self-check.sh reports).
+echo "[start-infinitary] Waiting for OmniRoute (:20128) before the first launch..."
+INF_OMNI_ATTEMPTS="${INF_OMNI_ATTEMPTS:-180}"
+INF_OMNI_READY=0
+for ((INF_OMNI_ATTEMPT_I=1; INF_OMNI_ATTEMPT_I<=INF_OMNI_ATTEMPTS; INF_OMNI_ATTEMPT_I++)); do
+    if curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://localhost:20128/healthz 2>/dev/null | grep -q 200; then
+        echo "[start-infinitary] OmniRoute is up (attempt $INF_OMNI_ATTEMPT_I/$INF_OMNI_ATTEMPTS)."
+        INF_OMNI_READY=1
+        break
+    fi
+    sleep 1
+done
+if [ "$INF_OMNI_READY" -ne 1 ]; then
+    echo "[start-infinitary] WARNING: OmniRoute did not answer within $INF_OMNI_ATTEMPTS s - starting Infinitary anyway; its seeded connection will come up UNCHECKED (Settings > Intelligence shows it, and its one check runs on the next start)." >&2
+fi
+
+# The DB ROWS that point the first mate at the seeded connection are written
+# HERE, not at build time: better-sqlite3 is a Node-API addon the build stage
+# compiled against ELECTRON's ABI, so the image's system node cannot
+# necessarily load it - but the app loads it fine under Electron, which is
+# exactly why its rows are written through the app's own runtime. The seed
+# script refuses while the app runs (run.json's pid), keeps existing rows
+# unless --force, and exits 0 when there is nothing to do, so a restart is a
+# no-op and a configured container is never clobbered.
+# --only-rows: the account store is already installed at build time
+# (docker/Dockerfile), and re-installing it here could only fight a container
+# that has since connected its own.
+echo "[start-infinitary] Seeding Infinitary's settings rows (idempotent)..."
+INF_SEED_LOG="/tmp/infinitary-seed.log"
+if runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary --only-rows' > "$INF_SEED_LOG" 2>&1; then
+    # Prefixed into the boot log so CI can assert the seed ran (it greps the
+    # container log for these lines); the raw seed output goes to its own file.
+    sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG"
+    echo "[start-infinitary] settings rows seeded."
+else
+    # Not fatal: the app still starts, and without these rows it shows the
+    # first-run gate instead of going straight to the first mate. Loud, but
+    # never a dead boot (the README's boot contract).
+    sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG" || true
+    echo "[start-infinitary] WARNING: seeding the settings rows failed - the app will start at its first-run gate instead of pre-configured (see the seed lines above)." >&2
+fi
+
 echo "[start-infinitary] Starting Infinitary (windowless run, source build)..."
 
 runuser -l abc <<'EOF'

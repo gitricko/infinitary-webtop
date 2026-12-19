@@ -190,6 +190,87 @@ COPY --chown=abc:abc *.json /custom-cont-init.d
 COPY --chown=abc:abc self-check.sh /usr/local/bin/self-check
 RUN chmod 0755 /usr/local/bin/self-check
 
+# ── Infinitary headless configuration (issue #11, follow-on) ──────────────
+# The image seeds Infinitary's OmniRoute connection as DATA, so a fresh
+# container starts configured instead of asking a person to type an address.
+#
+#   infinitary-seed/accounts/  the account store exactly as the app lays it
+#     out: accounts/registry.json plus accounts/<providerId>/<accountId>/
+#     custom-auth.json. The vault attaches these at boot
+#     (accountVault.ts: for each registry account whose providerId matches
+#     isCustomApiProvider -> pi.custom.attach). A custom connection's whole
+#     definition lives in these files, never in the DB.
+#   infinitary-seed/managed-policy.json  the administrator policy that turns
+#     Diagnostics OFF (see below), installed at /etc/infinitary.
+#
+# WHY NOT A COPIED firstmate.db: the configured DB a person has is at a
+# schema_migrations HIGHER than the pinned tag (177 vs 68 at v0.8.19), and
+# assertSavedDataCompatible refuses a history it does not know - "This version
+# cannot open your saved work". Data files migrate with the app; a DB file
+# cannot.
+#
+# The seed tree is installed into the data folder by
+# scripts/seed-infinitary-settings.sh at build time (below), which also writes
+# the DB rows that point the first mate at the seeded connection. It refuses
+# while the app runs and never overwrites a file a container already has.
+COPY --chown=abc:abc infinitary-seed /opt/infinitary-seed
+RUN chmod 0755 /opt/infinitary-seed \
+    && find /opt/infinitary-seed -type d -exec chmod 0755 {} + \
+    && test -f /opt/infinitary-seed/accounts/registry.json \
+    && test -f /opt/infinitary-seed/managed-policy.json \
+    || { echo "Infinitary seed data incomplete" >&2; exit 1; }
+
+# The Diagnostics kill switch, as the app's own administrator policy.
+# A source on the computer is read from /etc/infinitary on every system
+# (src/core/policy/readPolicy.ts: policyPlacesFor -> folders: [/etc/infinitary]),
+# and `disableDiagnostics: true` (POLICY_KEY_RULES, src/shared/managedPolicy.ts)
+# turns Diagnostics off outright: SharingService.followPolicy drops the install
+# ID and everything queued, open() refuses to send while the policy holds, and
+# setSwitch(refuse) means the app cannot turn it back on from the UI. This is
+# stronger than seeding a `sharing` row, which the person could flip back.
+# Nothing under /etc is writable by abc here, so the switch cannot be undone
+# from inside the container - which is the point of a policy.
+RUN mkdir -p /etc/infinitary \
+    && cp /opt/infinitary-seed/managed-policy.json /etc/infinitary/managed-policy.json \
+    && chmod 0644 /etc/infinitary/managed-policy.json \
+    && chmod 0755 /etc/infinitary
+
+# The seed script itself, OUTSIDE the init dir (it is run by hand and by CI,
+# never at boot: a seeded container gets its store from the build-time run
+# below, and a re-run must not fight a configured container). It ships from
+# docker/seed-infinitary-settings.sh, NOT from scripts/: the build context is
+# ./docker (see .github/workflows/docker-publish.yml), so a COPY of
+# ../scripts/** is outside the context and fails the build. The repo copy is
+# the one `make seed-infinitary` and the README point at; this is its shipped
+# twin, and check-deps.sh keeps the two in step.
+COPY --chown=abc:abc seed-infinitary-settings.sh /usr/local/bin/seed-infinitary
+RUN chmod 0755 /usr/local/bin/seed-infinitary
+
+# The ACCOUNT STORE is installed at build time (plain files, no DB, no ABI
+# question), so a fresh container has its connection the moment it boots.
+# abc's home is /config, the persistent volume (see start-infinitary.sh); the
+# same script is idempotent at run time and refuses to overwrite what a
+# container already has. INFINITARY_USER_DATA_DIR is deliberately NOT set: it
+# is the e2e isolation switch and moves the run to the dev flavor.
+RUN mkdir -p /config/.config \
+    && chown -R abc:abc /config/.config \
+    && runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary --no-rows' \
+    || { echo "Infinitary account-store seed failed at build time" >&2; exit 1; }
+RUN test -f /config/.config/infinitary/accounts/registry.json \
+    && test -f /config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json \
+    || { echo "Infinitary account store not installed at build time" >&2; exit 1; }
+RUN chown -R abc:abc /config/.config/infinitary \
+    && find /config/.config/infinitary/accounts -type d -exec chmod 0700 {} + 2>/dev/null || true
+
+# The DB ROWS are written on FIRST BOOT, not here, and that is deliberate:
+# better-sqlite3 is a Node-API addon compiled against ELECTRON's ABI by the
+# build stage's `pnpm install`, so the image's system node cannot necessarily
+# load it (a compile for one ABI does not load in another). The app itself
+# loads it fine, under Electron - which is exactly why the rows are written by
+# the app's own runtime at boot, through the same module and the same Node.
+# start-infinitary.sh runs the seed once before launching, skips it whenever
+# the app is already running, and fails loudly into the log if it cannot.
+
 # Default shell is zsh for root and abc.
 RUN usermod -s "$(command -v zsh)" root && usermod -s "$(command -v zsh)" abc
 

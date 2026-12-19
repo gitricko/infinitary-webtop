@@ -402,6 +402,32 @@ if ! should_skip "infinitary"; then
       json_add "infinitary" "warn" "run marker pid not alive" "{\"pid\":${INF_RUN_PID:-0}}"
     fi
   fi
+
+  # The image seeds Infinitary's OmniRoute connection as DATA so a fresh
+  # container starts configured with no UI pass (issue #11, follow-on): the
+  # account store under <userData>/accounts/, installed from the image's
+  # /opt/infinitary-seed by scripts/seed-infinitary-settings.sh at build time.
+  # A MISSING store is a warning, not a failure: the boot contract is that the
+  # container comes up either way, and a person who disconnected the seeded
+  # connection (or never had OmniRoute) still has a working app.
+  INF_SEED_ACCT="$INF_DATA_DIR/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json"
+  if [ -f "$INF_SEED_ACCT" ]; then
+    _ok "Headless config" "seeded OmniRoute connection present (fm-custom-0000000000000001 / acct_0000000000000001)"
+    json_add "infinitary" "ok" "seeded custom connection installed" "{\"providerId\":\"fm-custom-0000000000000001\"}"
+  else
+    _warn "Headless config" "no seeded OmniRoute connection ($INF_SEED_ACCT) — the first mate needs a connection typed by hand (README: 'Seeing the UI')"
+    json_add "infinitary" "warn" "no seeded custom connection" "{\"expected\":\"fm-custom-0000000000000001\"}"
+  fi
+
+  # Diagnostics is off by the image's administrator policy, read from
+  # /etc/infinitary on every system (src/core/policy/readPolicy.ts).
+  if grep -q '"disableDiagnostics"[[:space:]]*:[[:space:]]*true' /etc/infinitary/managed-policy.json 2>/dev/null; then
+    _ok "Diagnostics" "off by managed policy (/etc/infinitary/managed-policy.json)"
+    json_add "infinitary" "ok" "diagnostics disabled by managed policy" "{\"policy\":\"/etc/infinitary/managed-policy.json\"}"
+  else
+    _warn "Diagnostics" "no /etc/infinitary/managed-policy.json turning Diagnostics off — the app may report usage to Infinitary Labs"
+    json_add "infinitary" "warn" "diagnostics policy absent" "{\"policy\":\"absent\"}"
+  fi
 else
   echo "   (skipped)"
 fi

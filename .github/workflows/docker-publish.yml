@@ -285,6 +285,77 @@ jobs:
           # duration above; both numbers land in the PR body.
           docker image inspect infinitary-webtop:test --format 'IMAGE_SIZE_BYTES={{.Size}}' || true
 
+          # ── HEADLESS-CONFIG proof: the image seeds the OmniRoute connection,
+          # so a fresh container is configured with no UI pass ──
+          # The account store is DATA (docker/infinitary-seed/ -> the image's
+          # /opt/infinitary-seed, installed into the data folder at build time).
+          # Assert all three of it survived the build and the boot:
+          #   1. the seed tree is in the image;
+          #   2. the connection is installed in abc's data folder, with the
+          #      modes the app gives its own store (0700 folders, 0600 auth);
+          #   3. Diagnostics is OFF - the managed policy is at /etc/infinitary.
+          # A DB row is NOT asserted here: the app creates and migrates the
+          # schema on its first open, so the rows are read by the app, not
+          # readable by a probe with no better-sqlite3. The app log and the
+          # self-check are the evidence for the rows.
+          echo "=== Headless-config proof: seeded OmniRoute connection + Diagnostics off ==="
+          docker exec "$CONTAINER_NAME" test -f /opt/infinitary-seed/accounts/registry.json \
+            && echo "OK: seed tree is in the image" \
+            || { echo "FAIL: /opt/infinitary-seed/accounts/registry.json is missing from the image"; exit 1; }
+
+          SEED_ACCT="/config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json"
+          if docker exec -u abc "$CONTAINER_NAME" test -f "$SEED_ACCT"; then
+            echo "OK: the seeded connection is installed in abc's data folder"
+            SEED_MODES="$(docker exec -u abc "$CONTAINER_NAME" sh -c '
+              stat -c "%a %n" /config/.config/infinitary/accounts \
+                           /config/.config/infinitary/accounts/fm-custom-0000000000000001 \
+                           /config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001 \
+                           '"$SEED_ACCT"' 2>/dev/null')"
+            echo "--- modes (app store: 0700 folders, 0600 auth) ---"
+            printf '%s\n' "$SEED_MODES"
+            if ! printf '%s' "$SEED_MODES" | grep -q '^700 .*accounts$'; then
+              echo "FAIL: accounts/ is not mode 0700 - the app's own store mode"; exit 1
+            fi
+            if ! printf '%s' "$SEED_MODES" | grep -q '^600 .*custom-auth.json$'; then
+              echo "FAIL: custom-auth.json is not mode 0600 - the file that would hold a key"; exit 1
+            fi
+            echo "OK: store modes match the app's own (0700 folders, 0600 auth)"
+          else
+            echo "FAIL: the seeded connection is not in abc's data folder ($SEED_ACCT)"
+            echo "      - the build-time seed run did not install it, or boot replaced it"
+            docker exec -u abc "$CONTAINER_NAME" sh -c 'ls -laR /config/.config/infinitary/accounts 2>/dev/null' || true
+            exit 1
+          fi
+
+          # The registry must name the same provider/account the folder does: a
+          # mismatch is a connection that silently never attaches (the vault
+          # attaches by providerId, and a non-matching id is never attached).
+          SEED_REGISTRY="$(docker exec -u abc "$CONTAINER_NAME" sh -c 'cat /config/.config/infinitary/accounts/registry.json 2>/dev/null' || true)"
+          if printf '%s' "$SEED_REGISTRY" | grep -q 'fm-custom-0000000000000001' \
+            && printf '%s' "$SEED_REGISTRY" | grep -q 'acct_0000000000000001'; then
+            echo "OK: registry.json names the seeded provider and account"
+          else
+            echo "FAIL: registry.json does not name the seeded ids: ${SEED_REGISTRY:-<empty>}"
+            exit 1
+          fi
+
+          # Diagnostics off, as the app's own administrator policy. /etc/infinitary
+          # is read on every system (src/core/policy/readPolicy.ts) and
+          # disableDiagnostics drops the install ID and refuses sends.
+          if docker exec "$CONTAINER_NAME" sh -c 'grep -q "\"disableDiagnostics\"[[:space:]]*:[[:space:]]*true" /etc/infinitary/managed-policy.json 2>/dev/null'; then
+            echo "OK: Diagnostics is off by managed policy (/etc/infinitary/managed-policy.json)"
+            docker exec "$CONTAINER_NAME" sh -c 'cat /etc/infinitary/managed-policy.json' || true
+          else
+            echo "FAIL: /etc/infinitary/managed-policy.json does not turn Diagnostics off"
+            exit 1
+          fi
+
+          # (The DB rows are written on FIRST BOOT, not at build time -
+          # better-sqlite3 is compiled for Electron's ABI - so the assertion that
+          # they landed lives with the boot-log audit further down, where the
+          # boot log is already pulled to the runner.)
+          echo "=== Headless-config proof complete ==="
+
           # ── BOOT-PATH gate: the boot log itself must show a healthy boot ──
           # End-state probes above can pass even when the boot path was broken
           # (CI run 50098951417: self-check.sh ran as an init script, blocked
@@ -320,6 +391,24 @@ jobs:
             exit 1
           fi
           echo "Boot log audit passed: all init scripts exited 0, self-check not in the init path, init completed."
+
+          # 4. The seeded settings rows landed on first boot. start-infinitary.sh
+          #    writes them through the app's own runtime (better-sqlite3 is
+          #    compiled for Electron's ABI, so the image's system node cannot
+          #    necessarily load it), and the seed prints what it wrote or kept.
+          #    A missing line means the seed never ran - the app would come up at
+          #    its first-run gate instead of pre-configured.
+          if grep -q 'seed-infinitary-settings' "$BOOT_LOG"; then
+            echo "OK: the settings-row seed ran during boot"
+            grep -E 'seed-infinitary-settings|settings rows seeded|settings rows failed' "$BOOT_LOG" | head -5 || true
+            if grep -q 'WARNING: seeding the settings rows failed' "$BOOT_LOG"; then
+              echo "FAIL: the settings-row seed reported a failure during boot"
+              exit 1
+            fi
+          else
+            echo "FAIL: the settings-row seed never ran during boot - a fresh container would start at its first-run gate, not pre-configured"
+            exit 1
+          fi
 
           # Run the self-check (it has its own port-polling loop for all
           # services, including 9Router on 7352, OmniRoute on 20128 and sshd on
