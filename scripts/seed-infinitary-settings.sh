@@ -89,18 +89,22 @@
 #               the built-in defaults (keys are validated against the app's
 #               known settings keys; unknown keys are refused, like the
 #               app's own --settings file refuses unknown names)
-#   --no-accounts  install the account store only; skip the DB rows (what the
-#               image runs at BUILD time - no DB, no better-sqlite3, no ABI
-#               question; the rows are written on first boot instead)
+#   --no-accounts  install the account store only; skip the DB rows (useful
+#               where better-sqlite3 is not loadable - the image's system node
+#               cannot necessarily load the Electron-ABI build)
 #   --only-rows    write the DB rows only; skip the account-store install (for
 #               a container that already has its connection, or keeps its own)
 #   --seed-dir  where the image's seed data lives (default: /opt/infinitary-seed)
 #
-# WHY THE ROWS ARE NOT WRITTEN AT BUILD TIME: better-sqlite3 is a Node-API
-# addon the build stage compiled against ELECTRON's ABI. The image's system
-# node cannot necessarily load it. The app loads it fine under Electron, so
-# start-infinitary.sh writes the rows on first boot through the app's own
-# runtime - the same module, the same Node - and skips it once the app runs.
+# WHY NEITHER HALF IS APPLIED AT BUILD TIME: /config is a named volume, so
+# anything written under it during the build is shadowed by the empty volume on
+# first run - a build-time seed cannot reach a fresh container at all. It would
+# also create the data folder as the build-stage user (uid 911) while abc is
+# uid 1000, and the app then cannot write its own files (CI run 50542155885:
+# EACCES on display.auth, crash loop). start-infinitary.sh applies BOTH halves
+# on the first boot, as abc, before launching. The rows go through the app's own
+# runtime because better-sqlite3 is a Node-API addon the build stage compiled
+# against ELECTRON's ABI, which the image's system node cannot necessarily load.
 #
 # exit codes: 0 seeded (or nothing to do), 1 error, 2 app is running.
 
@@ -148,9 +152,9 @@ if [ -f "$LOCK" ]; then
 fi
 
 # The DB work needs node + the app's own better-sqlite3; the account-store
-# install is plain file copying and needs neither. --no-accounts (the build
-# step) therefore skips both lookups entirely - which is also what keeps the
-# build from depending on an ABI-matched addon it may not be able to load.
+# install is plain file copying and needs neither. --no-accounts therefore
+# skips both lookups entirely - which is also what keeps that path from
+# depending on an ABI-matched addon it may not be able to load.
 if [ "$ROWS" -eq 1 ]; then
   command -v node >/dev/null 2>&1 || die "node not found on PATH"
 

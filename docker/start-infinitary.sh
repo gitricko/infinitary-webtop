@@ -83,20 +83,29 @@ if [ "$INF_OMNI_READY" -ne 1 ]; then
     echo "[start-infinitary] WARNING: OmniRoute did not answer within $INF_OMNI_ATTEMPTS s - starting Infinitary anyway; its seeded connection will come up UNCHECKED (Settings > Intelligence shows it, and its one check runs on the next start)." >&2
 fi
 
-# The DB ROWS that point the first mate at the seeded connection are written
-# HERE, not at build time: better-sqlite3 is a Node-API addon the build stage
-# compiled against ELECTRON's ABI, so the image's system node cannot
-# necessarily load it - but the app loads it fine under Electron, which is
-# exactly why its rows are written through the app's own runtime. The seed
-# script refuses while the app runs (run.json's pid), keeps existing rows
-# unless --force, and exits 0 when there is nothing to do, so a restart is a
-# no-op and a configured container is never clobbered.
-# --only-rows: the account store is already installed at build time
-# (docker/Dockerfile), and re-installing it here could only fight a container
-# that has since connected its own.
-echo "[start-infinitary] Seeding Infinitary's settings rows (idempotent)..."
+# BOTH halves of the seed are applied HERE, on first boot, as abc:
+#   - the account store (registry.json + custom-auth.json), so the OmniRoute
+#     connection exists the moment the app starts; and
+#   - the DB rows that point the first mate at it.
+#
+# NOT at build time, for two independent reasons. /config is a named volume, so
+# anything written under it during the build is shadowed by the empty volume on
+# first run - a build-time seed cannot reach a fresh container at all. And the
+# build would create /config/.config/infinitary as the build-stage user (uid
+# 911) while abc is uid 1000, so the app could not write its own display.auth
+# and would crash-loop on EACCES (CI run 50542155885).
+#
+# The rows go through the app's own runtime because better-sqlite3 is a
+# Node-API addon the build stage compiled against ELECTRON's ABI, which the
+# image's system node cannot necessarily load. The seed script refuses while
+# the app runs (run.json's pid), keeps existing rows and existing files unless
+# --force, and exits 0 when there is nothing to do - so a restart is a no-op
+# and a container that has since connected its own is never clobbered.
+echo "[start-infinitary] Seeding Infinitary's connection + settings rows (idempotent)..."
+mkdir -p /config/.config/infinitary
+chown -R abc:abc /config/.config/infinitary
 INF_SEED_LOG="/tmp/infinitary-seed.log"
-if runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary --only-rows' > "$INF_SEED_LOG" 2>&1; then
+if runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary' > "$INF_SEED_LOG" 2>&1; then
     # Prefixed into the boot log so CI can assert the seed ran (it greps the
     # container log for these lines); the raw seed output goes to its own file.
     sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG"
@@ -106,7 +115,7 @@ else
     # first-run gate instead of going straight to the first mate. Loud, but
     # never a dead boot (the README's boot contract).
     sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG" || true
-    echo "[start-infinitary] WARNING: seeding the settings rows failed - the app will start at its first-run gate instead of pre-configured (see the seed lines above)." >&2
+    echo "[start-infinitary] WARNING: seeding failed - the app will start at its first-run gate instead of pre-configured (see the seed lines above)." >&2
 fi
 
 echo "[start-infinitary] Starting Infinitary (windowless run, source build)..."

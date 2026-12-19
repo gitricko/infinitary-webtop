@@ -291,8 +291,10 @@ jobs:
           # /opt/infinitary-seed, installed into the data folder at build time).
           # Assert all three of it survived the build and the boot:
           #   1. the seed tree is in the image;
-          #   2. the connection is installed in abc's data folder, with the
-          #      modes the app gives its own store (0700 folders, 0600 auth);
+          #   2. the connection is installed in abc's data folder by the FIRST
+          #      BOOT seed, with the modes the app gives its own store (0700
+          #      folders, 0600 auth) and owned by abc - /config is a named
+          #      volume, so this is the only place the install can be observed;
           #   3. Diagnostics is OFF - the managed policy is at /etc/infinitary.
           # A DB row is NOT asserted here: the app creates and migrates the
           # schema on its first open, so the rows are read by the app, not
@@ -392,21 +394,42 @@ jobs:
           fi
           echo "Boot log audit passed: all init scripts exited 0, self-check not in the init path, init completed."
 
-          # 4. The seeded settings rows landed on first boot. start-infinitary.sh
-          #    writes them through the app's own runtime (better-sqlite3 is
-          #    compiled for Electron's ABI, so the image's system node cannot
-          #    necessarily load it), and the seed prints what it wrote or kept.
-          #    A missing line means the seed never ran - the app would come up at
-          #    its first-run gate instead of pre-configured.
+          # 4. The seed landed on FIRST BOOT, as abc. Both halves: the account
+          #    store (the connection) and the DB rows (which point the first
+          #    mate at it). Neither is applied at build time - /config is a
+          #    named volume, so build-time writes under it are shadowed on
+          #    first run, and the build would own the folder as uid 911 while
+          #    abc is uid 1000 (CI run 50542155885: EACCES crash loop).
           if grep -q 'seed-infinitary-settings' "$BOOT_LOG"; then
-            echo "OK: the settings-row seed ran during boot"
-            grep -E 'seed-infinitary-settings|settings rows seeded|settings rows failed' "$BOOT_LOG" | head -5 || true
-            if grep -q 'WARNING: seeding the settings rows failed' "$BOOT_LOG"; then
-              echo "FAIL: the settings-row seed reported a failure during boot"
+            echo "OK: the seed ran during boot"
+            grep -E 'seed-infinitary-settings|connection \+ settings rows seeded' "$BOOT_LOG" | head -8 || true
+            if grep -q 'WARNING: seeding failed' "$BOOT_LOG"; then
+              echo "FAIL: the seed reported a failure during boot"
               exit 1
             fi
           else
-            echo "FAIL: the settings-row seed never ran during boot - a fresh container would start at its first-run gate, not pre-configured"
+            echo "FAIL: the seed never ran during boot - a fresh container would start at its first-run gate, not pre-configured"
+            exit 1
+          fi
+
+          # 4b. The seed must have actually reached the data folder. The
+          #     account store lives under /config, which is a named volume, so
+          #     this asserts the files are there AND owned by abc - the exact
+          #     failure mode of run 50542155885 was a root-owned folder that
+          #     the app could not write.
+          if docker exec "$CONTAINER_NAME" test -f /config/.config/infinitary/accounts/registry.json \
+             && docker exec "$CONTAINER_NAME" test -f /config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json; then
+            echo "OK: the seeded connection is present in the data folder after boot"
+          else
+            echo "FAIL: the seeded connection is not in /config/.config/infinitary/accounts after boot"
+            exit 1
+          fi
+          OWNER=$(docker exec "$CONTAINER_NAME" stat -c '%u' /config/.config/infinitary/accounts)
+          ABC_UID=$(docker exec "$CONTAINER_NAME" id -u abc)
+          if [ "$OWNER" = "$ABC_UID" ]; then
+            echo "OK: the data folder is owned by abc (uid $OWNER)"
+          else
+            echo "FAIL: /config/.config/infinitary/accounts is owned by uid $OWNER, not abc ($ABC_UID) - the app cannot write its own files"
             exit 1
           fi
 

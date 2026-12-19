@@ -406,7 +406,7 @@ if ! should_skip "infinitary"; then
   # The image seeds Infinitary's OmniRoute connection as DATA so a fresh
   # container starts configured with no UI pass (issue #11, follow-on): the
   # account store under <userData>/accounts/, installed from the image's
-  # /opt/infinitary-seed by scripts/seed-infinitary-settings.sh at build time.
+  # /opt/infinitary-seed by scripts/seed-infinitary-settings.sh on FIRST BOOT.
   # A MISSING store is a warning, not a failure: the boot contract is that the
   # container comes up either way, and a person who disconnected the seeded
   # connection (or never had OmniRoute) still has a working app.

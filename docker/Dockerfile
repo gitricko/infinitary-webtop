@@ -209,10 +209,11 @@ RUN chmod 0755 /usr/local/bin/self-check
 # cannot open your saved work". Data files migrate with the app; a DB file
 # cannot.
 #
-# The seed tree is installed into the data folder by
-# scripts/seed-infinitary-settings.sh at build time (below), which also writes
-# the DB rows that point the first mate at the seeded connection. It refuses
-# while the app runs and never overwrites a file a container already has.
+# The seed tree is applied to the data folder on FIRST BOOT by
+# scripts/seed-infinitary-settings.sh (below is only where it is COPIED to),
+# which installs the account store and writes the DB rows that point the first
+# mate at the seeded connection. It refuses while the app runs and never
+# overwrites a file a container already has.
 COPY --chown=abc:abc infinitary-seed /opt/infinitary-seed
 RUN chmod 0755 /opt/infinitary-seed \
     && find /opt/infinitary-seed -type d -exec chmod 0755 {} + \
@@ -246,30 +247,27 @@ RUN mkdir -p /etc/infinitary \
 COPY --chown=abc:abc seed-infinitary-settings.sh /usr/local/bin/seed-infinitary
 RUN chmod 0755 /usr/local/bin/seed-infinitary
 
-# The ACCOUNT STORE is installed at build time (plain files, no DB, no ABI
-# question), so a fresh container has its connection the moment it boots.
-# abc's home is /config, the persistent volume (see start-infinitary.sh); the
-# same script is idempotent at run time and refuses to overwrite what a
-# container already has. INFINITARY_USER_DATA_DIR is deliberately NOT set: it
-# is the e2e isolation switch and moves the run to the dev flavor.
-RUN mkdir -p /config/.config \
-    && chown -R abc:abc /config/.config \
-    && runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary --no-accounts' \
-    || { echo "Infinitary account-store seed failed at build time" >&2; exit 1; }
-RUN test -f /config/.config/infinitary/accounts/registry.json \
-    && test -f /config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json \
-    || { echo "Infinitary account store not installed at build time" >&2; exit 1; }
-RUN chown -R abc:abc /config/.config/infinitary \
-    && find /config/.config/infinitary/accounts -type d -exec chmod 0700 {} + 2>/dev/null || true
-
-# The DB ROWS are written on FIRST BOOT, not here, and that is deliberate:
-# better-sqlite3 is a Node-API addon compiled against ELECTRON's ABI by the
-# build stage's `pnpm install`, so the image's system node cannot necessarily
-# load it (a compile for one ABI does not load in another). The app itself
-# loads it fine, under Electron - which is exactly why the rows are written by
-# the app's own runtime at boot, through the same module and the same Node.
-# start-infinitary.sh runs the seed once before launching, skips it whenever
-# the app is already running, and fails loudly into the log if it cannot.
+# The seed data is COPIED here but NOT APPLIED here. Applying it at build time
+# would be worse than useless, for two independent reasons:
+#
+#   1. /config is a named volume (docker-compose.yml: infinitary-webtop-config).
+#      A named volume is EMPTY on first run and takes the IMAGE's content only
+#      where the image has the directory - so anything written under /config at
+#      build time is shadowed by the empty volume the moment the container
+#      starts. A build-time seed cannot reach a fresh container at all.
+#
+#   2. It would create /config/.config/infinitary as the BUILD-STAGE user.
+#      CI run 50542155885 died exactly there: the folder came out owned by
+#      uid 911 while abc is uid 1000, so the app could not write its own
+#      display.auth and crash-looped with EACCES until the run marker timed
+#      out. Nothing under /config may be created during the build.
+#
+# So start-infinitary.sh applies BOTH halves (account store + DB rows) on the
+# first boot, as abc, before launching. The rows are written through the app's
+# own runtime because better-sqlite3 is a Node-API addon compiled against
+# ELECTRON's ABI, which the image's system node cannot necessarily load.
+# INFINITARY_USER_DATA_DIR is deliberately NOT set: it is the e2e isolation
+# switch and moves the run to the dev flavor.
 
 # Default shell is zsh for root and abc.
 RUN usermod -s "$(command -v zsh)" root && usermod -s "$(command -v zsh)" abc
