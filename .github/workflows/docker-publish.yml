@@ -178,6 +178,19 @@ jobs:
             if [ "$i" -eq 30 ]; then
               echo "ERROR: no run marker ($RUN_MARKER) after 300s - the source-build app never got as far as noting its run"
               docker exec -u abc "$CONTAINER_NAME" sh -c 'tail -60 /tmp/infinitary.log 2>/dev/null; tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
+              # Where did it write instead? Dump the app's whole data-area so
+              # the run marker's real folder (if any) is in the artifact.
+              docker exec -u abc "$CONTAINER_NAME" sh -c '
+                echo "--- HOME, XDG vars of abc ---"; 
+                getent passwd abc; env | grep -i "^HOME=\|XDG" || true
+                echo "--- find run.json under likely roots ---"
+                find /config /home /root /var -maxdepth 7 -name run.json 2>/dev/null | head -10
+                echo "--- ls of candidate data dirs ---"
+                ls -la /config/.local/share 2>/dev/null
+                ls -la "$HOME/.local/share" 2>/dev/null
+                ls -la /config/.config 2>/dev/null
+                ls -la /root/.config 2>/dev/null
+                ls -la /root/.local/share 2>/dev/null' || true
               exit 1
             fi
             sleep 10
