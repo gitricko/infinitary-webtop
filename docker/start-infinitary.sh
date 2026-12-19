@@ -154,6 +154,10 @@ INF_INIT_RESTART_DELAY="${INF_INIT_RESTART_DELAY:-5}"
 # schema" (see the loop below). Lives in /tmp: it is a boot-time hint, not
 # user data, and the row seed is idempotent anyway.
 INF_ROWS_APPLIED="/tmp/infinitary-rows-applied"
+# How long the row-applier waits (in 1s steps) for the app's first open to
+# create the schema before giving up. The app migrates on its first open, which
+# takes seconds; this is generous.
+INF_ROWS_WAIT_ATTEMPTS="${INF_ROWS_WAIT_ATTEMPTS:-120}"
 
 # Fail loudly at boot (into the log) if the baked build is missing - a silent
 # supervisor loop would otherwise retry a path that can never appear.
@@ -170,6 +174,32 @@ fi
     flock -n 9 || exit 0
 
     while true; do
+        # Apply the settings rows once the app has created its schema.
+        #
+        # This has to run WHILE the app is up, not after it exits: a healthy app
+        # does not exit, so a post-exit pass would never fire on the one boot
+        # that needs it most. It waits (bounded) for firstmate.db to appear -
+        # the app creates and migrates it on its first open - then seeds once.
+        # The seed itself refuses to write under a live run.json, so it is the
+        # schema's presence, not a race, that decides when this is safe; and it
+        # is idempotent, so a second pass changes nothing.
+        if [ ! -f "$INF_ROWS_APPLIED" ]; then
+            (
+                for _ in $(seq 1 "$INF_ROWS_WAIT_ATTEMPTS"); do
+                    if [ -f "$HOME/.config/infinitary/firstmate.db" ]; then
+                        if runuser -l abc -c \
+                            "HOME=$HOME /usr/local/bin/seed-infinitary --data-dir $HOME/.config/infinitary --only-rows --allow-running" \
+                            >> "$INF_INIT_LOG" 2>&1; then
+                            touch "$INF_ROWS_APPLIED"
+                            echo "[start-infinitary] settings rows applied after the app's first open." >> "$INF_INIT_LOG"
+                            break
+                        fi
+                    fi
+                    sleep 1
+                done
+            ) &
+        fi
+
         # Record the exact launch line: CI's option-B evidence reads it back
         # (unpackaged = the electron binary + the out/main entry as defaultApp;
         # no packaged marker anywhere on the line).
@@ -203,22 +233,6 @@ fi
             echo "[start-infinitary] The app kept a backup of the record it could not open in $HOME/.config/infinitary/before-source-run. Nothing was deleted or moved by this script." >> "$INF_INIT_LOG"
             echo "[start-infinitary] See the lines above for which refusal it was (see /tmp/infinitary.log)." >> "$INF_INIT_LOG"
             exit 1
-        fi
-
-        # Apply the settings rows the FIRST time the app has created its
-        # schema. The pre-launch seed cannot: the app's compatibility guard
-        # refuses a DB with tables but no schema_migrations, and that guard
-        # runs before any migration, so the settings table can only exist once
-        # the app itself has migrated. Once firstmate.db has a settings table
-        # this becomes a no-op (every row already exists), so attempting it on
-        # every pass is safe.
-        if [ ! -f "$INF_ROWS_APPLIED" ]; then
-            if runuser -l abc -c \
-                "HOME=$HOME /usr/local/bin/seed-infinitary --data-dir $HOME/.config/infinitary --no-accounts" \
-                >> "$INF_INIT_LOG" 2>&1; then
-                touch "$INF_ROWS_APPLIED"
-                echo "[start-infinitary] settings rows applied after the app's first open." >> "$INF_INIT_LOG"
-            fi
         fi
 
         # Bounded backoff so a crash-looping app cannot spin hot.

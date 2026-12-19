@@ -89,6 +89,13 @@
 #               the built-in defaults (keys are validated against the app's
 #               known settings keys; unknown keys are refused, like the
 #               app's own --settings file refuses unknown names)
+#   --only-rows    write the DB rows only; skip the account-store install.
+#                  THIS is what the image's post-open row-applier wants: the
+#                  store is already installed before launch, and the rows are
+#                  the half that needs the app's schema.
+#   --allow-running  do not refuse while run.json names a live app. Only the
+#                  image's own row-applier uses it (it runs while the app is up
+#                  by design). Leave it off by hand.
 #   --no-accounts  install the account store only; skip the DB rows (useful
 #               where better-sqlite3 is not loadable - the image's system node
 #               cannot necessarily load the Electron-ABI build)
@@ -112,6 +119,7 @@ set -euo pipefail
 
 DATA_DIR="${HOME}/.config/infinitary"
 FORCE=0
+ALLOW_RUNNING=0
 SEED_FILE=""
 SEED_DIR="/opt/infinitary-seed"
 ACCOUNTS=1
@@ -121,6 +129,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --data-dir) DATA_DIR="${2:?--data-dir needs a folder}"; shift 2 ;;
     --force) FORCE=1; shift ;;
+    --allow-running) ALLOW_RUNNING=1; shift ;;
     --file) SEED_FILE="${2:?--file needs a path}"; shift 2 ;;
     --no-accounts) ROWS=0; shift ;;
     --only-rows) ACCOUNTS=0; shift ;;
@@ -143,7 +152,14 @@ die() { echo "seed-infinitary-settings: $1" >&2; exit 1; }
 # Refuse while the app runs: writing settings under a live app is a race the
 # app's own single-instance lock exists to prevent. run.json is the live-run
 # marker (docs/run.md: "While it holds the folder it keeps run.json there").
-if [ -f "$LOCK" ]; then
+#
+# --allow-running lifts it, and only the image's own row-applier uses it: that
+# pass runs WHILE the app is up by design (a healthy app never exits, so a
+# post-exit pass would never fire), and it writes only rows the app has not
+# written - the app opens its DB before it writes run.json, and every seeded key
+# is one the app defaults rather than owns. It stays OFF by default so a human
+# running this by hand still gets the guard.
+if [ "$ALLOW_RUNNING" -ne 1 ] && [ -f "$LOCK" ]; then
   pid="$(sed -n 's/.*"pid"[^0-9]*\([0-9]*\).*/\1/p' "$LOCK" 2>/dev/null | head -1)"
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     die "Infinitary is running (run.json names pid ${pid}). Stop it first, then seed."
