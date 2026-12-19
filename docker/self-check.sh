@@ -357,7 +357,7 @@ fi
 # `node_modules/electron/dist/electron out/main/index.js run --no-sandbox`,
 # unpackaged. The app listens on an ephemeral loopback port of its own — there
 # is NO fixed port to probe — so this is a process check on the app's `run`
-# marker (`~/.local/share/infinitary/run.json`, written by the run while it
+# marker (`~/.config/infinitary/run.json`, written by the run while it
 # runs — the unpackaged run opens the same data folder as the installed app):
 # the pid it names must be alive AND its command line must be the source-build
 # launch path (evidence the packaged path is not what runs).
@@ -367,7 +367,12 @@ fi
 section "Infinitary"
 
 if ! should_skip "infinitary"; then
-  INF_DATA_DIR="${HOME%/}/.local/share/infinitary"
+  # Electron's appData follows XDG on Linux, and abc's home is /config in
+  # this image: the run's data folder is <home>/.config/infinitary (CI run
+  # 50429248711's data-area dump). A .local/share/infinitary from an older
+  # probe is also accepted, so the check never regresses to a false warn.
+  INF_DATA_DIR="${HOME%/}/.config/infinitary"
+  [ -f "${HOME%/}/.local/share/infinitary/run.json" ] && INF_DATA_DIR="${HOME%/}/.local/share/infinitary"
   INF_RUN_MARKER="$INF_DATA_DIR/run.json"
   if [ ! -f "$INF_RUN_MARKER" ]; then
     _warn "Run" "no run marker yet ($INF_RUN_MARKER) — app not started or never joined (start-infinitary.sh may still be booting)"

@@ -168,7 +168,11 @@ jobs:
           # The wait is bounded: a fresh container's first run also builds its
           # compile cache, so the run marker may take a minute to appear.
           echo "=== Option-B evidence: source-build launch path + sandbox-dialog absence ==="
-          RUN_MARKER="/home/abc/.local/share/infinitary/run.json"
+          # abc's home in this image IS /config (LinuxServer.io maps the
+          # persistent volume there), and Electron's appData follows XDG:
+          # the marker is at <home>/.config/infinitary/run.json (CI run
+          # 50429248711's data-area dump found exactly that).
+          RUN_MARKER="/config/.config/infinitary/run.json"
           # (the marker lives in abc's home; probe it from inside the container)
           for i in $(seq 1 30); do
             if docker exec -u abc "$CONTAINER_NAME" test -f "$RUN_MARKER" 2>/dev/null; then
@@ -202,7 +206,7 @@ jobs:
             grep "starting" /tmp/infinitary.log | tail -3 || true
             echo "--- app startup log (tail) ---"
             tail -40 /tmp/infinitary.log || true
-            RUN_PID="$(jq -r ".pid // empty" "$HOME/.local/share/infinitary/run.json" 2>/dev/null || true)"
+            RUN_PID="$(jq -r ".pid // empty" "$HOME/.config/infinitary/run.json" 2>/dev/null || true)"
             CMDLINE=""
             if [ -n "${RUN_PID:-}" ] && kill -0 "$RUN_PID" 2>/dev/null; then
               CMDLINE="$(tr "\0" " " < "/proc/$RUN_PID/cmdline" 2>/dev/null || true)"

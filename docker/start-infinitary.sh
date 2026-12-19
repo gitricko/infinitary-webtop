@@ -37,7 +37,9 @@
 # Persistence: the run opens the SAME data folder as the installed app -
 # <appData>/infinitary (userDataDir.ts: an unpackaged, non-isolated run takes
 # the release flavor's folder; docs/saved-data-compatibility.md "A run from
-# source"). In this image abc's home IS the persistent /config volume
+# source"), and Electron's appData on Linux follows XDG: <home>/.config/
+# infinitary (CI run 50429248711's data-area dump found the marker there).
+# In this image abc's home IS the persistent /config volume
 # (LinuxServer.io maps abc's home there), so sign-ins, the first mate and
 # saved work survive restarts and image upgrades. The app keeps a rollback
 # copy of the record in before-source-run/ inside the folder when this build
