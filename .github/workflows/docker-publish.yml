@@ -200,9 +200,18 @@ jobs:
             sleep 10
           done
 
-          # root: the app's logs live in /tmp owned by abc (mode 0640 on this
-          # image's umask), unreadable to abc's own docker exec session in
-          # some boots (CI run 50431674400); root reads them for the audit.
+          # The evidence reads ONE snapshot of the app's log, pulled to the
+          # runner first: /tmp inside this image is a private mount namespace
+          # (systemd's PrivateTmp via the lsio init), so the app's /tmp and
+          # a docker exec session's /tmp are DIFFERENT directories - the
+          # marker probe, the launch-line dump and the greps below must all
+          # read the same bytes or they disagree run to run (CI runs
+          # 50431674400..50436487472 chased exactly this ghost). The marker
+          # check above stays a direct probe (test -f needs no read); every
+          # CONTENT read goes through the snapshot.
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.ci.log || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/infinitary-supervisor.ci.log || true
+          echo "--- snapshot of /tmp/infinitary.log pulled from the container ($(wc -c < /tmp/infinitary.ci.log) bytes) ---"
           docker exec "$CONTAINER_NAME" bash -c '
             set -u
             echo "--- recorded launch line (/tmp/infinitary.log) ---"
