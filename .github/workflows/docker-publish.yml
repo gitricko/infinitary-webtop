@@ -181,7 +181,7 @@ jobs:
             fi
             if [ "$i" -eq 30 ]; then
               echo "ERROR: no run marker ($RUN_MARKER) after 300s - the source-build app never got as far as noting its run"
-              docker exec -u abc "$CONTAINER_NAME" sh -c 'tail -60 /tmp/infinitary.log 2>/dev/null; tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
+              docker exec "$CONTAINER_NAME" sh -c 'tail -60 /tmp/infinitary.log 2>/dev/null; tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
               # Where did it write instead? Dump the app's whole data-area so
               # the run marker's real folder (if any) is in the artifact.
               docker exec -u abc "$CONTAINER_NAME" sh -c '
@@ -200,7 +200,10 @@ jobs:
             sleep 10
           done
 
-          docker exec -u abc "$CONTAINER_NAME" bash -c '
+          # root: the app's logs live in /tmp owned by abc (mode 0640 on this
+          # image's umask), unreadable to abc's own docker exec session in
+          # some boots (CI run 50431674400); root reads them for the audit.
+          docker exec "$CONTAINER_NAME" bash -c '
             set -u
             echo "--- recorded launch line (/tmp/infinitary.log) ---"
             grep "starting" /tmp/infinitary.log | tail -3 || true
@@ -250,7 +253,15 @@ jobs:
             fi
             if [ -z "$CMDLINE" ]; then
               echo "WARN: no command line readable to assert on (process may have restarted between probes) - the recorded launch line above is the evidence"
-              grep "starting" /tmp/infinitary.log | tail -1 | grep -q "out/main/index.js" || { echo "FAIL: recorded launch line is not the source-build path"; exit 1; }
+              # The recorded launch line names the source-build path (the
+            # electron binary + the out/main entry). Fixed-string grep on the
+            # two markers, not a regex: the line's paths are full of regex
+            # metacharacters, and the app-log tail dump above carries the
+            # exact line for review.
+            grep "starting" /tmp/infinitary.log | tail -1 > /tmp/launch-line.txt
+            grep -q "node_modules/electron/dist/electron" /tmp/launch-line.txt \
+              && grep -q "out/main/index.js run" /tmp/launch-line.txt \
+              || { echo "FAIL: recorded launch line is not the source-build path"; exit 1; }
             fi
             echo "OK: launch is the unpackaged source-build path (electron + out/main/index.js)"
           ' || { echo "Option-B evidence check FAILED"; exit 1; }
