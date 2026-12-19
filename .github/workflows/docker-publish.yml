@@ -436,6 +436,35 @@ jobs:
           fi
           echo "OK: no terminal start refusal (rc=65) during boot"
 
+          # 4a-ii. The settings ROWS must actually be in the database. The
+          #       green run 50548796385 proved the gap: the app was healthy and
+          #       every assertion passed, but the rows never landed, because
+          #       the applier sat after `electron ... run` and a healthy app
+          #       never returns. A live app plus a migrated DB is the only state
+          #       this can be checked in, and that is exactly the state the
+          #       boot test reaches. firstmate-model is the row that matters -
+          #       it is what points the first mate at the seeded connection.
+          # Read it through the seed script's own path, which already knows how
+          # to find and load the app's better-sqlite3 (the image's system node
+          # cannot necessarily load an Electron-ABI addon). A read-only probe of
+          # one row, so this is safe against a running app.
+          ROWS_PROBE="$(docker exec -u abc "$CONTAINER_NAME" sh -c '
+            NODE_PATH="$(dirname /opt/infinitary/node_modules/better-sqlite3)" \
+            node -e "
+              const Database = require(\"/opt/infinitary/node_modules/better-sqlite3\");
+              const db = new Database(\"/config/.config/infinitary/firstmate.db\", { readonly: true });
+              const row = db.prepare(\"SELECT value FROM settings WHERE key = ?\").get(\"firstmate-model\");
+              console.log(row ? row.value : \"ABSENT\");
+              db.close();
+            " 2>/dev/null' || true)"
+          if echo "$ROWS_PROBE" | grep -q 'fm-custom-0000000000000001'; then
+            echo "OK: the settings rows landed - firstmate-model points at the seeded connection"
+          else
+            echo "FAIL: firstmate-model is not the seeded connection: ${ROWS_PROBE:-<unreadable>}"
+            docker exec "$CONTAINER_NAME" sh -c 'ls -la /config/.config/infinitary/ 2>/dev/null' || true
+            exit 1
+          fi
+
           # 4b. The seed must have actually reached the data folder. The
           #     account store lives under /config, which is a named volume, so
           #     this asserts the files are there AND owned by abc - the exact
