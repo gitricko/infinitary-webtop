@@ -183,13 +183,18 @@ fi
         # The seed itself refuses to write under a live run.json, so it is the
         # schema's presence, not a race, that decides when this is safe; and it
         # is idempotent, so a second pass changes nothing.
+        #
+        # No `runuser` here: this whole loop already runs AS abc (the supervisor
+        # is launched under `runuser -l abc` below), and abc's zsh PATH does not
+        # include /usr/sbin where runuser lives - the nested call failed with
+        # "command not found: runuser" on every attempt (CI run 50551442618).
         if [ ! -f "$INF_ROWS_APPLIED" ]; then
             (
                 for _ in $(seq 1 "$INF_ROWS_WAIT_ATTEMPTS"); do
                     if [ -f "$HOME/.config/infinitary/firstmate.db" ]; then
-                        if runuser -l abc -c \
-                            "HOME=$HOME /usr/local/bin/seed-infinitary --data-dir $HOME/.config/infinitary --only-rows --allow-running" \
-                            >> "$INF_INIT_LOG" 2>&1; then
+                        if /usr/local/bin/seed-infinitary \
+                            --data-dir "$HOME/.config/infinitary" \
+                            --only-rows --allow-running >> "$INF_INIT_LOG" 2>&1; then
                             touch "$INF_ROWS_APPLIED"
                             echo "[start-infinitary] settings rows applied after the app's first open." >> "$INF_INIT_LOG"
                             break
