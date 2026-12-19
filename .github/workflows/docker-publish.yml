@@ -253,16 +253,18 @@ jobs:
             fi
             if [ -z "$CMDLINE" ]; then
               echo "WARN: no command line readable to assert on (process may have restarted between probes) - the recorded launch line above is the evidence"
-              # The recorded launch line names the source-build path (the
-            # electron binary + the out/main entry). Fixed-string grep on the
-            # two markers, not a regex: the line's paths are full of regex
-            # metacharacters, and the app-log tail dump above carries the
-            # exact line for review.
+            fi
+            # The recorded launch line names the source-build path (the
+            # electron binary + the out/main entry). Fixed markers, not a
+            # regex: the line's paths are full of regex metacharacters, and
+            # the launch-line dump above carries the exact line for review.
+            # This runs on EVERY path (not only the no-cmdline one): it is
+            # the core evidence the app launched unpackaged from the source
+            # build.
             grep "starting" /tmp/infinitary.log | tail -1 > /tmp/launch-line.txt
             grep -q "node_modules/electron/dist/electron" /tmp/launch-line.txt \
               && grep -q "out/main/index.js run" /tmp/launch-line.txt \
               || { echo "FAIL: recorded launch line is not the source-build path"; exit 1; }
-            fi
             echo "OK: launch is the unpackaged source-build path (electron + out/main/index.js)"
           ' || { echo "Option-B evidence check FAILED"; exit 1; }
           echo "=== Option-B evidence recorded above (also in /tmp/infinitary.log in the boot-logs artifact) ==="
