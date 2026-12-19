@@ -201,82 +201,82 @@ jobs:
           done
 
           # The evidence reads ONE snapshot of the app's log, pulled to the
-          # runner first: /tmp inside this image is a private mount namespace
-          # (systemd's PrivateTmp via the lsio init), so the app's /tmp and
-          # a docker exec session's /tmp are DIFFERENT directories - the
-          # marker probe, the launch-line dump and the greps below must all
-          # read the same bytes or they disagree run to run (CI runs
-          # 50431674400..50436487472 chased exactly this ghost). The marker
-          # check above stays a direct probe (test -f needs no read); every
-          # CONTENT read goes through the snapshot.
+          # runner, and EVERY content assertion runs on the runner against
+          # that snapshot. In-container greps proved unreliable across runs:
+          # reads of /tmp/infinitary.log inside docker exec sessions on this
+          # image disagreed with reads moments earlier in the same step
+          # (CI runs 50431674400..50438704962 - same log, alternating
+          # present/absent), so no content assertion may depend on one.
+          # What stays in the container: the marker probe above (test -f),
+          # the run marker's pid and the live process's /proc cmdline.
           docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.ci.log || true
           docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/infinitary-supervisor.ci.log || true
+          RUN_PID="$(docker exec "$CONTAINER_NAME" sh -c 'jq -r ".pid // empty" /config/.config/infinitary/run.json 2>/dev/null' | tr -d '[:space:]')"
+          CMDLINE=""
+          if [ -n "${RUN_PID:-}" ]; then
+            CMDLINE="$(docker exec "$CONTAINER_NAME" sh -c "tr '\\0' ' ' < /proc/${RUN_PID}/cmdline 2>/dev/null" || true)"
+          fi
+          if [ -z "$CMDLINE" ]; then
+            echo "--- run pid not readable; falling back to pgrep on the source-build entry ---"
+            CMDLINE="$(docker exec "$CONTAINER_NAME" sh -c 'pgrep -af "out/main/index.js" 2>/dev/null | head -1' || true)"
+          fi
           echo "--- snapshot of /tmp/infinitary.log pulled from the container ($(wc -c < /tmp/infinitary.ci.log) bytes) ---"
-          docker exec "$CONTAINER_NAME" bash -c '
-            set -u
-            echo "--- recorded launch line (/tmp/infinitary.log) ---"
-            grep "starting" /tmp/infinitary.log | tail -3 || true
-            echo "--- app startup log (tail) ---"
-            tail -40 /tmp/infinitary.log || true
-            RUN_PID="$(jq -r ".pid // empty" "$HOME/.config/infinitary/run.json" 2>/dev/null || true)"
-            CMDLINE=""
-            if [ -n "${RUN_PID:-}" ] && kill -0 "$RUN_PID" 2>/dev/null; then
-              CMDLINE="$(tr "\0" " " < "/proc/$RUN_PID/cmdline" 2>/dev/null || true)"
-            fi
-            if [ -z "$CMDLINE" ]; then
-              echo "--- run pid not readable; falling back to pgrep on the source-build entry ---"
-              CMDLINE="$(pgrep -af "out/main/index.js" 2>/dev/null | head -1 || true)"
-            fi
-            echo "--- effective command line ---"
-            echo "${CMDLINE:-<none>}"
-            echo "--- sandbox-dialog notice search (must be EMPTY for option B) ---"
-            if grep -F "Infinitary cannot turn its sandbox on here." /tmp/infinitary.log; then
-              echo "FAIL: the sandbox-off notice is in the app log - the packaged dialog path is somehow live"
-              exit 1
-            fi
-            echo "ABSENT: no sandbox-off notice in the app log"
-            echo "--- packaged-marker search (must not name the packaged path) ---"
+          echo "--- recorded launch line (snapshot) ---"
+          grep "starting" /tmp/infinitary.ci.log | tail -3 || true
+          echo "--- app startup log (snapshot tail) ---"
+          tail -40 /tmp/infinitary.ci.log || true
+          echo "--- run marker pid: ${RUN_PID:-<none>} ---"
+          echo "--- effective command line ---"
+          echo "${CMDLINE:-<none>}"
+          # (a) The launch line names the source-build path (the electron
+          #     binary + the out/main entry). Fixed markers, not a regex:
+          #     the line's paths are full of regex metacharacters.
+          LAUNCH_LINE="$(grep "starting" /tmp/infinitary.ci.log | tail -1)"
+          if ! printf "%s" "$LAUNCH_LINE" | grep -q "node_modules/electron/dist/electron" \
+            || ! printf "%s" "$LAUNCH_LINE" | grep -q "out/main/index.js run"; then
+            echo "FAIL: recorded launch line is not the source-build path: ${LAUNCH_LINE:-<empty>}"
+            exit 1
+          fi
+          # (b) The sandbox-off notice must be ABSENT from the app log: the
+          #     packaged app with --no-sandbox prints it; the unpackaged run
+          #     never asks and never prints it. Its absence is the proof.
+          if grep -F "Infinitary cannot turn its sandbox on here." /tmp/infinitary.ci.log; then
+            echo "FAIL: the sandbox-off notice is in the app log - the packaged dialog path is somehow live"
+            exit 1
+          fi
+          echo "ABSENT: no sandbox-off notice in the app log"
+          # (c) The effective command line must be the source-build path and
+          #     must not name any packaged marker.
+          if [ -z "$CMDLINE" ]; then
+            echo "WARN: no command line readable to assert on (process may have restarted between probes) - the recorded launch line above is the evidence"
+          else
             if printf "%s" "$CMDLINE" | grep -qE "/usr/bin/infinitary|/opt/infinitary/resources/updater"; then
               echo "FAIL: command line names the packaged path"
               exit 1
             fi
-            if [ -n "$CMDLINE" ] && ! printf "%s" "$CMDLINE" | grep -q "out/main/index.js"; then
+            if ! printf "%s" "$CMDLINE" | grep -q "out/main/index.js"; then
               echo "FAIL: command line does not run out/main/index.js (the source build)"
               exit 1
             fi
-            # The run must be ALIVE at assertion time: a crash-looping app
-            # (e.g. a rejected command line) would otherwise pass an absence
-            # grep on an empty log. The run marker's pid must exist AND the
-            # log must show no exit since the last start line.
-            if [ -n "${RUN_PID:-}" ] && ! kill -0 "$RUN_PID" 2>/dev/null; then
-              echo "FAIL: the run marker's pid ${RUN_PID} is not alive - crash-looping"
-              tail -20 /tmp/infinitary.log || true
-              exit 1
-            fi
-            LAST_START_LINE=$(grep -n "starting" /tmp/infinitary.log | tail -1 | cut -d: -f1)
-            LAST_EXIT_LINE=$(grep -n "exited (rc=" /tmp/infinitary.log | tail -1 | cut -d: -f1)
-            if [ -n "${LAST_EXIT_LINE:-}" ] && [ -n "${LAST_START_LINE:-}" ] && [ "$LAST_EXIT_LINE" -gt "$LAST_START_LINE" ]; then
-              echo "FAIL: the app exited after its last start - crash-looping"
-              tail -20 /tmp/infinitary.log || true
-              exit 1
-            fi
-            if [ -z "$CMDLINE" ]; then
-              echo "WARN: no command line readable to assert on (process may have restarted between probes) - the recorded launch line above is the evidence"
-            fi
-            # The recorded launch line names the source-build path (the
-            # electron binary + the out/main entry). Fixed markers, not a
-            # regex: the line's paths are full of regex metacharacters, and
-            # the launch-line dump above carries the exact line for review.
-            # This runs on EVERY path (not only the no-cmdline one): it is
-            # the core evidence the app launched unpackaged from the source
-            # build. No temp file: read the log twice (a scratch file under
-            # /tmp proved flaky across runs - 50435198612).
-            LAUNCH_LINE="$(grep "starting" /tmp/infinitary.log | tail -1)"
-            printf "%s" "$LAUNCH_LINE" | grep -q "node_modules/electron/dist/electron" \
-              && printf "%s" "$LAUNCH_LINE" | grep -q "out/main/index.js run" \
-              || { echo "FAIL: recorded launch line is not the source-build path: ${LAUNCH_LINE:-<empty>}"; exit 1; }
-            echo "OK: launch is the unpackaged source-build path (electron + out/main/index.js)"
-          ' || { echo "Option-B evidence check FAILED"; exit 1; }
+          fi
+          # The run must be ALIVE at assertion time: a crash-looping app
+          # (e.g. a rejected command line) would otherwise pass an absence
+          # grep on an empty log. The run marker's pid must exist AND the
+          # snapshot must show no exit since the last start line.
+          if [ -n "${RUN_PID:-}" ] && ! docker exec "$CONTAINER_NAME" kill -0 "$RUN_PID" 2>/dev/null; then
+            echo "FAIL: the run marker's pid ${RUN_PID} is not alive - crash-looping"
+            tail -20 /tmp/infinitary.ci.log || true
+            exit 1
+          fi
+          LAST_START_LINE=$(grep -n "starting" /tmp/infinitary.ci.log | tail -1 | cut -d: -f1)
+          LAST_EXIT_LINE=$(grep -n "exited (rc=" /tmp/infinitary.ci.log | tail -1 | cut -d: -f1)
+          if [ -n "${LAST_EXIT_LINE:-}" ] && [ -n "${LAST_START_LINE:-}" ] && [ "$LAST_EXIT_LINE" -gt "$LAST_START_LINE" ]; then
+            echo "FAIL: the app exited after its last start - crash-looping"
+            tail -20 /tmp/infinitary.ci.log || true
+            exit 1
+          fi
+          echo "OK: launch is the unpackaged source-build path (electron + out/main/index.js)"
+          echo "OK: sandbox-off notice absent; app alive on the source-build run"
           echo "=== Option-B evidence recorded above (also in /tmp/infinitary.log in the boot-logs artifact) ==="
 
           # Image-size evidence for the A-vs-B weighing (the .deb path baked a
