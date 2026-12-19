@@ -70,7 +70,13 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 # git is a build-time need of the source-build stage above; it stays here too
 # because the app itself requires the system's git at run time
 # (docs/linux-packages.md "Git") - the image's own git serves the app's task
-# worktrees.
+# worktrees. xvfb is a run-time need of the windowless `run` on a screenless
+# host: the app starts its own Xvfb display for hidden pages
+# (src/main/ownDisplay.ts) and exits 1 with "Infinitary needs Xvfb to run on
+# a computer with no screen" when there is none on the path (CI run
+# 50409688792 hit exactly that - the .deb's Depends carried xvfb, and the
+# source-build image must name it itself; the upstream packages require it
+# too, electron-builder.linux.yml deb.depends).
 # The Infinitary .deb install and its polkitd/libfuse2t64 depends are GONE in
 # the source-build image (issue #11, option B): the app is built from source
 # in the infinitary-build stage and shipped unpackaged, so no package
@@ -83,6 +89,7 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git zsh jq net-tools iputils-ping \
     htop ripgrep gh remmina \
+    xvfb \
     && rm -rf /var/lib/apt/lists/*
 
 # Ship the built app: the whole checkout MINUS .git (removed in the build
