@@ -189,6 +189,22 @@ fi
         rc=$?
         echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') electron exited (rc=$rc), restarting in ${INF_INIT_RESTART_DELAY}s" >> "$INF_INIT_LOG"
 
+        # rc=65 is RUN_REFUSED_EXIT (src/main/runCommand.ts) and it is
+        # TERMINAL: the app's own contract is that no later start of this
+        # version lifts it by itself. Restarting into it is futile and hides
+        # the cause - a data folder this build cannot open (for example one a
+        # NEWER Infinitary already wrote: "This version cannot open your saved
+        # work") would loop forever at 5s a turn. Stop, loudly, and leave the
+        # folder exactly as it is. The app has already kept its own
+        # before-source-run copy in that case, so nothing is lost and the
+        # person decides what to do; never delete or move their data here.
+        if [ "$rc" -eq 65 ]; then
+            echo "[start-infinitary] ERROR: the app REFUSED to start (rc=65) - this build cannot open the data folder at $HOME/.config/infinitary. Not restarting: the refusal is terminal for this version, and retrying cannot lift it." >> "$INF_INIT_LOG"
+            echo "[start-infinitary] The app kept a backup of the record it could not open in $HOME/.config/infinitary/before-source-run. Nothing was deleted or moved by this script." >> "$INF_INIT_LOG"
+            echo "[start-infinitary] See the lines above for which refusal it was (see /tmp/infinitary.log)." >> "$INF_INIT_LOG"
+            exit 1
+        fi
+
         # Apply the settings rows the FIRST time the app has created its
         # schema. The pre-launch seed cannot: the app's compatibility guard
         # refuses a DB with tables but no schema_migrations, and that guard

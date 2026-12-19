@@ -425,6 +425,17 @@ jobs:
           fi
           echo "OK: the app accepted its data folder (no saved-data refusal)"
 
+          # 4b. rc=65 (RUN_REFUSED_EXIT) is terminal for the app, so the
+          #     supervisor must NOT retry it. A crash loop here reads as a
+          #     timeout far from the cause; assert the refusal is reported and
+          #     the loop stopped instead.
+          if grep -q 'REFUSED to start (rc=65)' "$BOOT_LOG"; then
+            echo "FAIL: the app refused to start and the supervisor reported it - see the lines above"
+            grep -E 'REFUSED to start|before-source-run' "$BOOT_LOG" | head -3 || true
+            exit 1
+          fi
+          echo "OK: no terminal start refusal (rc=65) during boot"
+
           # 4b. The seed must have actually reached the data folder. The
           #     account store lives under /config, which is a named volume, so
           #     this asserts the files are there AND owned by abc - the exact
