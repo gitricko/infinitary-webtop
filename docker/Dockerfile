@@ -105,14 +105,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #                  main code"). A dependency-free artifact would need
 #                  electron-builder packaging - the packaged path option B
 #                  exists to avoid.
-#   resources/     axi-bin task-channel launchers (an unpackaged run resolves
-#                  them from <appDir>/resources/axi-bin - src/core/services.ts)
+#   resources/     what the app reads from its own tree at run time: the
+#                  bundled runbooks (Runbooks' constructor readdirSync's
+#                  resources/runbooks - a missing dir is "Infinitary could
+#                  not start", CI run 50415453188), the axi-bin task-channel
+#                  launchers (src/core/services.ts), git-askpass
+#                  (forge/homeForges.ts) and personal-workspace's authoring
+#                  skills (personal/workspaceSkills.ts). The packaged layout
+#                  moves these under <resources>/ via extraResources; the
+#                  unpackaged one wants them at <checkout>/resources, which
+#                  the untouched checkout already is
 #   src/ + docs/   the app's self-source reads: an unpackaged run uses the
 #                  checkout itself as its source tree (resolveSelfSourceDir,
 #                  src/core/selfSource/resolve.ts); keeping src/ makes the
 #                  first mate's source reads behave as upstream intends
 # Only .git is dropped: the pinned-commit evidence lives in the build log.
 COPY --from=infinitary-build --chown=abc:abc /opt/infinitary-src /opt/infinitary
+RUN test -x /opt/infinitary/node_modules/electron/dist/electron \
+    && test -f /opt/infinitary/out/main/index.js \
+    && test -d /opt/infinitary/resources/runbooks \
+    && test -d /opt/infinitary/resources/axi-bin \
+    || { echo "Infinitary build artifact incomplete" >&2; exit 1; }
 
 # Install pinned code-server standalone into /usr/local (hermes-webtop symlinks).
 ARG CODE_SERVER_VERSION
