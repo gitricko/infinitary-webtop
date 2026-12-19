@@ -121,10 +121,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #                  first mate's source reads behave as upstream intends
 # Only .git is dropped: the pinned-commit evidence lives in the build log.
 COPY --from=infinitary-build --chown=abc:abc /opt/infinitary-src /opt/infinitary
+# The runbooks beside the built main, too: an UNPACKAGED run still reads
+# them from the main module's own folder, not the checkout's - the bundled
+# path resolves against the main code's location (CI runs 50415453188 and
+# 50418734852 both died with ENOENT scandir '/opt/infinitary/out/main/
+# resources/runbooks' while /opt/infinitary/resources/runbooks was right
+# there). The packaged build never hits this: extraResources puts the tree
+# under <resources>/, which is where its reads look. A copy costs ~1.5 MB;
+# symlinks would be cleverer and less obvious, so the tree is copied.
 RUN test -x /opt/infinitary/node_modules/electron/dist/electron \
     && test -f /opt/infinitary/out/main/index.js \
     && test -d /opt/infinitary/resources/runbooks \
     && test -d /opt/infinitary/resources/axi-bin \
+    && cp -a /opt/infinitary/resources /opt/infinitary/out/main/resources \
     || { echo "Infinitary build artifact incomplete" >&2; exit 1; }
 
 # Install pinned code-server standalone into /usr/local (hermes-webtop symlinks).
