@@ -4,7 +4,7 @@ VOLUME_NAME=infinitary-webtop-config
 BACKUP_FILE=infinitary_config_backup.tar.gz
 BACKUP_DIR=./backup
 
-.PHONY: start start-codespace stop dev docker-build colima-start colima-stop colima-delete update-image backup restore check-deps check-deps-fix clean
+.PHONY: start start-codespace stop dev docker-build colima-start colima-stop colima-delete update-image backup restore check-deps check-deps-fix seed-infinitary clean
 
 colima-start:
 	colima start --profile infinitary-webtop --cpu 6 --memory 8 --disk 100
@@ -84,6 +84,12 @@ check-deps:
 
 check-deps-fix:
 	./scripts/check-deps.sh --fix
+
+# Preset Infinitary's settings (DB rows) before/without its first windowed
+# run - see scripts/seed-infinitary-settings.sh --help for the why and the
+# four places its settings live. Run as the user that owns the data folder.
+seed-infinitary:
+	./scripts/seed-infinitary-settings.sh
 
 clean:
 	$(MAKE) stop
