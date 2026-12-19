@@ -164,6 +164,30 @@ if [ -f "$REPO_SEED_SCRIPT" ] && [ -f "$SHIPPED_SEED_SCRIPT" ]; then
         exit 1
     fi
     printf '  %-18s %s [OK]\n' "seed-script" "scripts/ and docker/ copies identical"
+
+    # Every flag the Dockerfile and the boot script pass must EXIST in the
+    # script's argument parser. CI run 50539998145 burned ~12 minutes on a
+    # build that died at `unknown argument: --no-rows` - the Dockerfile said
+    # --no-rows, the script defined --no-accounts. A typo'd flag is a hard
+    # failure at build time, so check it here instead.
+    SEED_FLAGS_OK=1
+    for caller in "${REPO_DIR}/docker/Dockerfile" "${REPO_DIR}/docker/start-infinitary.sh"; do
+        [ -f "$caller" ] || continue
+        for flag in $(grep -oE 'seed-infinitary[a-z-]*[^|]*--[a-z-]+' "$caller" 2>/dev/null | grep -oE '\-\-[a-z-]+' | sort -u); do
+            case "$flag" in
+                --help) continue ;;
+            esac
+            if ! grep -qE "^\s*${flag}\)" "$SHIPPED_SEED_SCRIPT"; then
+                printf '  %-18s %s passes %s, which the seed script does not define [FAIL]\n' "seed-flags" "$caller" "$flag"
+                SEED_FLAGS_OK=0
+            fi
+        done
+    done
+    if [ "$SEED_FLAGS_OK" -eq 1 ]; then
+        printf '  %-18s %s [OK]\n' "seed-flags" "every flag the callers pass is defined"
+    else
+        exit 1
+    fi
 fi
 
 if [ -d "$SEED_DIR/accounts" ]; then

@@ -254,7 +254,7 @@ RUN chmod 0755 /usr/local/bin/seed-infinitary
 # is the e2e isolation switch and moves the run to the dev flavor.
 RUN mkdir -p /config/.config \
     && chown -R abc:abc /config/.config \
-    && runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary --no-rows' \
+    && runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary --no-accounts' \
     || { echo "Infinitary account-store seed failed at build time" >&2; exit 1; }
 RUN test -f /config/.config/infinitary/accounts/registry.json \
     && test -f /config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json \
