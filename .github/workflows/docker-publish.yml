@@ -260,11 +260,12 @@ jobs:
             # the launch-line dump above carries the exact line for review.
             # This runs on EVERY path (not only the no-cmdline one): it is
             # the core evidence the app launched unpackaged from the source
-            # build.
-            grep "starting" /tmp/infinitary.log | tail -1 > /tmp/launch-line.txt
-            grep -q "node_modules/electron/dist/electron" /tmp/launch-line.txt \
-              && grep -q "out/main/index.js run" /tmp/launch-line.txt \
-              || { echo "FAIL: recorded launch line is not the source-build path"; exit 1; }
+            # build. No temp file: read the log twice (a scratch file under
+            # /tmp proved flaky across runs - 50435198612).
+            LAUNCH_LINE="$(grep "starting" /tmp/infinitary.log | tail -1)"
+            printf "%s" "$LAUNCH_LINE" | grep -q "node_modules/electron/dist/electron" \
+              && printf "%s" "$LAUNCH_LINE" | grep -q "out/main/index.js run" \
+              || { echo "FAIL: recorded launch line is not the source-build path: ${LAUNCH_LINE:-<empty>}"; exit 1; }
             echo "OK: launch is the unpackaged source-build path (electron + out/main/index.js)"
           ' || { echo "Option-B evidence check FAILED"; exit 1; }
           echo "=== Option-B evidence recorded above (also in /tmp/infinitary.log in the boot-logs artifact) ==="
