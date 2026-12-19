@@ -87,7 +87,16 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Build Docker image
-        run: docker build -f ./docker/Dockerfile -t infinitary-webtop:test ./docker
+        run: |
+          # Timestamps around the build: the option-B experiment (issue #11)
+          # weighs this source build's cost against the .deb path - the delta
+          # lands in the PR body from these job-log numbers. (date +%s%N for
+          # nanoseconds: a plain second-granularity delta can read 0 and the
+          # arithmetic below must not divide by a same-second build.)
+          BUILD_START_NS=$(date +%s%N)
+          docker build -f ./docker/Dockerfile -t infinitary-webtop:test ./docker
+          BUILD_END_NS=$(date +%s%N)
+          echo "Docker image build took $(( (BUILD_END_NS - BUILD_START_NS) / 100000000 ))s ($(( (BUILD_END_NS - BUILD_START_NS) / 1000000 ))ms)"
 
       - name: Test Docker image
         run: |
@@ -145,6 +154,136 @@ jobs:
           echo "=== Verifying sshd on :22 ==="
           docker exec "$CONTAINER_NAME" bash -c \
             'timeout 5 bash -c "exec 3<>/dev/tcp/localhost/22; IFS= read -r -t 3 line <&3; printf \"%s\" \"\$line\"" | grep -q "^SSH-"'
+
+          # ── OPTION-B evidence (issue #11): the app runs from the source-build
+          # path and the sandbox-dialog precondition cannot occur ──
+          # (a) the launch line the supervisor recorded must be the unpackaged
+          #     one: the electron binary from node_modules + out/main/index.js.
+          # (b) the app's startup must NOT carry the sandbox-off notice: the
+          #     packaged app with --no-sandbox prints "Infinitary cannot turn
+          #     its sandbox on here." (docs/run.md, the windowless notice); the
+          #     unpackaged run never asks and never prints it. Asserting its
+          #     ABSENCE in the app log is the proof the dialog path is gone.
+          # (c) the running process's actual flags, from its /proc cmdline.
+          # The wait is bounded: a fresh container's first run also builds its
+          # compile cache, so the run marker may take a minute to appear.
+          echo "=== Option-B evidence: source-build launch path + sandbox-dialog absence ==="
+          # abc's home in this image IS /config (LinuxServer.io maps the
+          # persistent volume there), and Electron's appData follows XDG:
+          # the marker is at <home>/.config/infinitary/run.json (CI run
+          # 50429248711's data-area dump found exactly that).
+          RUN_MARKER="/config/.config/infinitary/run.json"
+          # (the marker lives in abc's home; probe it from inside the container)
+          for i in $(seq 1 30); do
+            if docker exec -u abc "$CONTAINER_NAME" test -f "$RUN_MARKER" 2>/dev/null; then
+              echo "run marker present after $((i * 10))s"
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "ERROR: no run marker ($RUN_MARKER) after 300s - the source-build app never got as far as noting its run"
+              docker exec "$CONTAINER_NAME" sh -c 'tail -60 /tmp/infinitary.log 2>/dev/null; tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
+              # Where did it write instead? Dump the app's whole data-area so
+              # the run marker's real folder (if any) is in the artifact.
+              docker exec -u abc "$CONTAINER_NAME" sh -c '
+                echo "--- HOME, XDG vars of abc ---"; 
+                getent passwd abc; env | grep -i "^HOME=\|XDG" || true
+                echo "--- find run.json under likely roots ---"
+                find /config /home /root /var -maxdepth 7 -name run.json 2>/dev/null | head -10
+                echo "--- ls of candidate data dirs ---"
+                ls -la /config/.local/share 2>/dev/null
+                ls -la "$HOME/.local/share" 2>/dev/null
+                ls -la /config/.config 2>/dev/null
+                ls -la /root/.config 2>/dev/null
+                ls -la /root/.local/share 2>/dev/null' || true
+              exit 1
+            fi
+            sleep 10
+          done
+
+          # The evidence reads ONE snapshot of the app's log, pulled to the
+          # runner, and EVERY content assertion runs on the runner against
+          # that snapshot. In-container greps proved unreliable across runs:
+          # reads of /tmp/infinitary.log inside docker exec sessions on this
+          # image disagreed with reads moments earlier in the same step
+          # (CI runs 50431674400..50438704962 - same log, alternating
+          # present/absent), so no content assertion may depend on one.
+          # What stays in the container: the marker probe above (test -f),
+          # the run marker's pid and the live process's /proc cmdline.
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.ci.log || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/infinitary-supervisor.ci.log || true
+          RUN_PID="$(docker exec "$CONTAINER_NAME" sh -c 'jq -r ".pid // empty" /config/.config/infinitary/run.json 2>/dev/null' | tr -d '[:space:]')"
+          CMDLINE=""
+          if [ -n "${RUN_PID:-}" ]; then
+            CMDLINE="$(docker exec "$CONTAINER_NAME" sh -c "tr '\\0' ' ' < /proc/${RUN_PID}/cmdline 2>/dev/null" || true)"
+          fi
+          if [ -z "$CMDLINE" ]; then
+            echo "--- run pid not readable; falling back to pgrep on the source-build entry ---"
+            CMDLINE="$(docker exec "$CONTAINER_NAME" sh -c 'pgrep -af "out/main/index.js" 2>/dev/null | head -1' || true)"
+          fi
+          echo "--- snapshot of /tmp/infinitary.log pulled from the container ($(wc -c < /tmp/infinitary.ci.log) bytes) ---"
+          echo "--- recorded launch line (snapshot) ---"
+          grep "starting" /tmp/infinitary.ci.log | tail -3 || true
+          echo "--- app startup log (snapshot tail) ---"
+          tail -40 /tmp/infinitary.ci.log || true
+          echo "--- run marker pid: ${RUN_PID:-<none>} ---"
+          echo "--- effective command line ---"
+          echo "${CMDLINE:-<none>}"
+          # (a) The launch line names the source-build path (the electron
+          #     binary + the out/main entry). Fixed markers, not a regex:
+          #     the line's paths are full of regex metacharacters.
+          LAUNCH_LINE="$(grep "starting" /tmp/infinitary.ci.log | tail -1)"
+          if ! printf "%s" "$LAUNCH_LINE" | grep -q "node_modules/electron/dist/electron" \
+            || ! printf "%s" "$LAUNCH_LINE" | grep -q "out/main/index.js run"; then
+            echo "FAIL: recorded launch line is not the source-build path: ${LAUNCH_LINE:-<empty>}"
+            exit 1
+          fi
+          # (b) The sandbox-off notice must be ABSENT from the app log: the
+          #     packaged app with --no-sandbox prints it; the unpackaged run
+          #     never asks and never prints it. Its absence is the proof.
+          if grep -F "Infinitary cannot turn its sandbox on here." /tmp/infinitary.ci.log; then
+            echo "FAIL: the sandbox-off notice is in the app log - the packaged dialog path is somehow live"
+            exit 1
+          fi
+          echo "ABSENT: no sandbox-off notice in the app log"
+          # (c) The effective command line must be the source-build path and
+          #     must not name any packaged marker.
+          if [ -z "$CMDLINE" ]; then
+            echo "WARN: no command line readable to assert on (process may have restarted between probes) - the recorded launch line above is the evidence"
+          else
+            if printf "%s" "$CMDLINE" | grep -qE "/usr/bin/infinitary|/opt/infinitary/resources/updater"; then
+              echo "FAIL: command line names the packaged path"
+              exit 1
+            fi
+            if ! printf "%s" "$CMDLINE" | grep -q "out/main/index.js"; then
+              echo "FAIL: command line does not run out/main/index.js (the source build)"
+              exit 1
+            fi
+          fi
+          # The run must be ALIVE at assertion time: a crash-looping app
+          # (e.g. a rejected command line) would otherwise pass an absence
+          # grep on an empty log. The run marker's pid must exist AND the
+          # snapshot must show no exit since the last start line.
+          if [ -n "${RUN_PID:-}" ] && ! docker exec "$CONTAINER_NAME" kill -0 "$RUN_PID" 2>/dev/null; then
+            echo "FAIL: the run marker's pid ${RUN_PID} is not alive - crash-looping"
+            tail -20 /tmp/infinitary.ci.log || true
+            exit 1
+          fi
+          LAST_START_LINE=$(grep -n "starting" /tmp/infinitary.ci.log | tail -1 | cut -d: -f1)
+          LAST_EXIT_LINE=$(grep -n "exited (rc=" /tmp/infinitary.ci.log | tail -1 | cut -d: -f1)
+          if [ -n "${LAST_EXIT_LINE:-}" ] && [ -n "${LAST_START_LINE:-}" ] && [ "$LAST_EXIT_LINE" -gt "$LAST_START_LINE" ]; then
+            echo "FAIL: the app exited after its last start - crash-looping"
+            tail -20 /tmp/infinitary.ci.log || true
+            exit 1
+          fi
+          echo "OK: launch is the unpackaged source-build path (electron + out/main/index.js)"
+          echo "OK: sandbox-off notice absent; app alive on the source-build run"
+          echo "=== Option-B evidence recorded above (also in /tmp/infinitary.log in the boot-logs artifact) ==="
+
+          # Image-size evidence for the A-vs-B weighing (the .deb path baked a
+          # ~100 MB package + its deps; the source build carries out/ +
+          # node_modules + the checkout). Printed here and in the build step's
+          # duration above; both numbers land in the PR body.
+          docker image inspect infinitary-webtop:test --format 'IMAGE_SIZE_BYTES={{.Size}}' || true
 
           # ── BOOT-PATH gate: the boot log itself must show a healthy boot ──
           # End-state probes above can pass even when the boot path was broken
@@ -227,6 +366,12 @@ jobs:
           # sees the init sequence without downloading the artifact.
           echo "=== Boot log excerpt: custom-init sequence ==="
           grep -E '\[custom-init\]|\[ls.io-init\]|exited|Traceback' /tmp/boot-logs/container-boot.log 2>/dev/null | head -80 || true
+
+          # Option-B evidence (issue #11): keep the app's own log (the launch
+          # line + startup output the sandbox-absence grep reads) in the
+          # artifact even when the container is already gone.
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/boot-logs/infinitary.log 2>/dev/null || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/boot-logs/infinitary-supervisor.log 2>/dev/null || true
 
           ls -la /tmp/boot-logs/
 

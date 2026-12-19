@@ -81,9 +81,9 @@ The primary multi-provider LLM router with auto-failover. Installed pinned (`OMN
 
 A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINEROUTER_VERSION`) from npm, started by `docker/start-ninerouter.sh`, which polls `/api/health`, logs in, disables `requireLogin`/`requireApiKey`, recreates the `auto-fastest` combo from `docker/9router-models.json` (free `oc/` models), and runs a one-shot chat smoke test. Global `wreq-js`/`playwright-core` packages ship alongside (temporary, marked "Remove this later" in the Dockerfile).
 
-### 🏠 Infinitary App — baked in, no fixed port
+### 🏠 Infinitary App — baked in from source, no fixed port
 
-The [Infinitary](https://getinfinitary.com/downloads/) desktop app, installed pinned (`INFINITARY_VERSION`) from its release `.deb` (vendor CDN, SHA-256-verified against the [GitHub release](https://github.com/infinitary-labs/infinitary-apps) checksums) at image build time. `docker/start-infinitary.sh` starts it at boot as `infinitary run` (windowless, the app's own headless mode) under a flock-guarded supervisor loop, so it never blocks boot and restarts on crashes. Its task channel listens on an ephemeral loopback port — nothing to map or probe; control it from the Infinitary desktop app on another computer via `infinitary link`. State persists in `~/.local/share/infinitary` on the `/config` volume. The package's in-place updater is stubbed out in the image so the running version stays the pinned one.
+The [Infinitary](https://getinfinitary.com/downloads/) desktop app, **built from source** at a pinned release tag (`INFINITARY_VERSION` + `INFINITARY_SHA`, the exact commit the tag points at — issue #11, option B): a multi-stage Docker build clones `infinitary-labs/infinitary-apps` at the tag, runs `pnpm install --frozen-lockfile` and the production `pnpm build`, and ships the tree under `/opt/infinitary` (`out/` build output, `node_modules/` including the Electron binary, `resources/`, and the source tree). `docker/start-infinitary.sh` starts it at boot windowless and **unpackaged** — `node_modules/electron/dist/electron out/main/index.js run --no-sandbox` — under a flock-guarded supervisor loop, so it never blocks boot and restarts on crashes. Unpackaged is the point: the app's sandbox dialog only fires for packaged runs (`src/main/linuxStartup.ts`), so this launch path never shows it. Its task channel listens on an ephemeral loopback port — nothing to map or probe; control it from the Infinitary desktop app on another computer (the app's headless/link flow). State persists in `~/.config/infinitary` (Electron's XDG data dir on Linux; `/config` in this image) — the same data folder the installed app opens. There is no in-place updater: the Dockerfile pin is the version control.
 
 ### 🔑 SSHD — Port 22 (host 2222)
 
@@ -116,7 +116,7 @@ The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-
 5. `start-omniroute.sh` — OmniRoute flock supervisor + first-boot initialization
 6. `start-sshd.sh` — sshd on :22 (host :2222)
 7. `start-tailscale.sh` — Tailscale (login is manual)
-8. `start-infinitary.sh` — Infinitary app (`infinitary run`, windowless) under a flock supervisor (backgrounded)
+8. `start-infinitary.sh` — Infinitary app (source build at `/opt/infinitary`, `electron out/main/index.js run`, windowless, unpackaged) under a flock supervisor (backgrounded)
 
 `self-check.sh` is copied to `/usr/local/bin/self-check`, NOT into `/custom-cont-init.d/`: it polls service ports for up to 600s and must only ever run post-boot (CI's boot gate), never as an init script holding up service starts. See [Boot validation](#-ci-boot-validation) below.
 
