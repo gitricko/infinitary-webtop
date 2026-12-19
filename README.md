@@ -108,6 +108,20 @@ First-run notes:
 
 - The app has **no fixed port** — its task channel (`infinitary-axi` and friends) listens on an ephemeral loopback port of its own — so there is nothing to map or curl. `self-check` verifies it with a process check on the app's `run` marker plus a launch-path check that the running process is the source-build one (warning-level: a fresh container with no subscription connected has no running first mate, and boot succeeds regardless).
 - To use it, install the [Infinitary desktop app](https://getinfinitary.com/downloads/) on your own computer, then join the container's run from it with the one-time link the app's headless guide describes ([app's headless guide](https://docs.getinfinitary.com/a-computer-with-no-screen/)). The packaged `infinitary link` CLI is not in the image (there is no package); the link flow runs through the desktop app pairing with the container's windowless run.
+- **Seeing the UI in webtop (manual, until pairing automation lands).** The windowless `run` has no window — its pages draw on a private Xvfb display the app starts for itself — so there is nothing to look at in the webtop desktop. To open a real window inside webtop instead (same data folder, same first mate), stop the headless run and relaunch windowed on the webtop's display, from a terminal **as `abc`** (no `runuser`/`sudo` needed — you are already the user; `runuser` is root-only and refuses `abc`):
+
+  ```bash
+  # 1. stop the supervisor + the headless run (the single-instance lock refuses a second app)
+  pkill -f 'start-infinitary'
+  pkill -f 'out/main/index.js'
+
+  # 2. launch windowed on the webtop's display (no `run` word = windowed mode)
+  #    `echo $DISPLAY` should print `:0` in a webtop terminal; if empty (SSH session), add `env DISPLAY=:0`
+  nohup /opt/infinitary/node_modules/electron/dist/electron --no-sandbox \
+    /opt/infinitary/out/main/index.js >/tmp/infinitary-ui.log 2>&1 &
+  ```
+
+  The window appears in the webtop desktop (port 3000). `--no-sandbox` stays for the same reason as the boot path (Chromium's sandbox can't start unprivileged; the dialog stays structurally impossible either way). To get the baked-in headless run back: kill the windowed app (`pkill -f 'out/main/index.js'`) and restart the container — the supervisor is part of boot, so a restart is the clean way back.
 - Bump `INFINITARY_VERSION` (via `make check-deps-fix`, which also rewrites `INFINITARY_SHA` to the tag's commit) and rebuild to upgrade.
 
 Apt lists are stripped from the image to keep it small, so run `apt-get update` inside the container before installing anything else.
