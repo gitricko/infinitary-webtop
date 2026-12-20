@@ -87,7 +87,16 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Build Docker image
-        run: docker build -f ./docker/Dockerfile -t infinitary-webtop:test ./docker
+        run: |
+          # Timestamps around the build: the option-B experiment (issue #11)
+          # weighs this source build's cost against the .deb path - the delta
+          # lands in the PR body from these job-log numbers. (date +%s%N for
+          # nanoseconds: a plain second-granularity delta can read 0 and the
+          # arithmetic below must not divide by a same-second build.)
+          BUILD_START_NS=$(date +%s%N)
+          docker build -f ./docker/Dockerfile -t infinitary-webtop:test ./docker
+          BUILD_END_NS=$(date +%s%N)
+          echo "Docker image build took $(( (BUILD_END_NS - BUILD_START_NS) / 100000000 ))s ($(( (BUILD_END_NS - BUILD_START_NS) / 1000000 ))ms)"
 
       - name: Test Docker image
         run: |
@@ -146,6 +155,209 @@ jobs:
           docker exec "$CONTAINER_NAME" bash -c \
             'timeout 5 bash -c "exec 3<>/dev/tcp/localhost/22; IFS= read -r -t 3 line <&3; printf \"%s\" \"\$line\"" | grep -q "^SSH-"'
 
+          # ── OPTION-B evidence (issue #11): the app runs from the source-build
+          # path and the sandbox-dialog precondition cannot occur ──
+          # (a) the launch line the supervisor recorded must be the unpackaged
+          #     one: the electron binary from node_modules + out/main/index.js.
+          # (b) the app's startup must NOT carry the sandbox-off notice: the
+          #     packaged app with --no-sandbox prints "Infinitary cannot turn
+          #     its sandbox on here." (docs/run.md, the windowless notice); the
+          #     unpackaged run never asks and never prints it. Asserting its
+          #     ABSENCE in the app log is the proof the dialog path is gone.
+          # (c) the running process's actual flags, from its /proc cmdline.
+          # The wait is bounded: a fresh container's first run also builds its
+          # compile cache, so the run marker may take a minute to appear.
+          echo "=== Option-B evidence: source-build launch path + sandbox-dialog absence ==="
+          # abc's home in this image IS /config (LinuxServer.io maps the
+          # persistent volume there), and Electron's appData follows XDG:
+          # the marker is at <home>/.config/infinitary/run.json (CI run
+          # 50429248711's data-area dump found exactly that).
+          RUN_MARKER="/config/.config/infinitary/run.json"
+          # (the marker lives in abc's home; probe it from inside the container)
+          for i in $(seq 1 30); do
+            if docker exec -u abc "$CONTAINER_NAME" test -f "$RUN_MARKER" 2>/dev/null; then
+              echo "run marker present after $((i * 10))s"
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "ERROR: no run marker ($RUN_MARKER) after 300s - the source-build app never got as far as noting its run"
+              docker exec "$CONTAINER_NAME" sh -c 'tail -60 /tmp/infinitary.log 2>/dev/null; tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
+              # Where did it write instead? Dump the app's whole data-area so
+              # the run marker's real folder (if any) is in the artifact.
+              docker exec -u abc "$CONTAINER_NAME" sh -c '
+                echo "--- HOME, XDG vars of abc ---"; 
+                getent passwd abc; env | grep -i "^HOME=\|XDG" || true
+                echo "--- find run.json under likely roots ---"
+                find /config /home /root /var -maxdepth 7 -name run.json 2>/dev/null | head -10
+                echo "--- ls of candidate data dirs ---"
+                ls -la /config/.local/share 2>/dev/null
+                ls -la "$HOME/.local/share" 2>/dev/null
+                ls -la /config/.config 2>/dev/null
+                ls -la /root/.config 2>/dev/null
+                ls -la /root/.local/share 2>/dev/null' || true
+              exit 1
+            fi
+            sleep 10
+          done
+
+          # The evidence reads ONE snapshot of the app's log, pulled to the
+          # runner, and EVERY content assertion runs on the runner against
+          # that snapshot. In-container greps proved unreliable across runs:
+          # reads of /tmp/infinitary.log inside docker exec sessions on this
+          # image disagreed with reads moments earlier in the same step
+          # (CI runs 50431674400..50438704962 - same log, alternating
+          # present/absent), so no content assertion may depend on one.
+          # What stays in the container: the marker probe above (test -f),
+          # the run marker's pid and the live process's /proc cmdline.
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.ci.log || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/infinitary-supervisor.ci.log || true
+          RUN_PID="$(docker exec "$CONTAINER_NAME" sh -c 'jq -r ".pid // empty" /config/.config/infinitary/run.json 2>/dev/null' | tr -d '[:space:]')"
+          CMDLINE=""
+          if [ -n "${RUN_PID:-}" ]; then
+            CMDLINE="$(docker exec "$CONTAINER_NAME" sh -c "tr '\\0' ' ' < /proc/${RUN_PID}/cmdline 2>/dev/null" || true)"
+          fi
+          if [ -z "$CMDLINE" ]; then
+            echo "--- run pid not readable; falling back to pgrep on the source-build entry ---"
+            CMDLINE="$(docker exec "$CONTAINER_NAME" sh -c 'pgrep -af "out/main/index.js" 2>/dev/null | head -1' || true)"
+          fi
+          echo "--- snapshot of /tmp/infinitary.log pulled from the container ($(wc -c < /tmp/infinitary.ci.log) bytes) ---"
+          echo "--- recorded launch line (snapshot) ---"
+          grep "starting" /tmp/infinitary.ci.log | tail -3 || true
+          echo "--- app startup log (snapshot tail) ---"
+          tail -40 /tmp/infinitary.ci.log || true
+          echo "--- run marker pid: ${RUN_PID:-<none>} ---"
+          echo "--- effective command line ---"
+          echo "${CMDLINE:-<none>}"
+          # (a) The launch line names the source-build path (the electron
+          #     binary + the out/main entry). Fixed markers, not a regex:
+          #     the line's paths are full of regex metacharacters.
+          LAUNCH_LINE="$(grep "starting" /tmp/infinitary.ci.log | tail -1)"
+          if ! printf "%s" "$LAUNCH_LINE" | grep -q "node_modules/electron/dist/electron" \
+            || ! printf "%s" "$LAUNCH_LINE" | grep -q "out/main/index.js run"; then
+            echo "FAIL: recorded launch line is not the source-build path: ${LAUNCH_LINE:-<empty>}"
+            exit 1
+          fi
+          # (b) The sandbox-off notice must be ABSENT from the app log: the
+          #     packaged app with --no-sandbox prints it; the unpackaged run
+          #     never asks and never prints it. Its absence is the proof.
+          if grep -F "Infinitary cannot turn its sandbox on here." /tmp/infinitary.ci.log; then
+            echo "FAIL: the sandbox-off notice is in the app log - the packaged dialog path is somehow live"
+            exit 1
+          fi
+          echo "ABSENT: no sandbox-off notice in the app log"
+          # (c) The effective command line must be the source-build path and
+          #     must not name any packaged marker.
+          if [ -z "$CMDLINE" ]; then
+            echo "WARN: no command line readable to assert on (process may have restarted between probes) - the recorded launch line above is the evidence"
+          else
+            if printf "%s" "$CMDLINE" | grep -qE "/usr/bin/infinitary|/opt/infinitary/resources/updater"; then
+              echo "FAIL: command line names the packaged path"
+              exit 1
+            fi
+            if ! printf "%s" "$CMDLINE" | grep -q "out/main/index.js"; then
+              echo "FAIL: command line does not run out/main/index.js (the source build)"
+              exit 1
+            fi
+          fi
+          # The run must be ALIVE at assertion time: a crash-looping app
+          # (e.g. a rejected command line) would otherwise pass an absence
+          # grep on an empty log. The run marker's pid must exist AND the
+          # snapshot must show no exit since the last start line.
+          if [ -n "${RUN_PID:-}" ] && ! docker exec "$CONTAINER_NAME" kill -0 "$RUN_PID" 2>/dev/null; then
+            echo "FAIL: the run marker's pid ${RUN_PID} is not alive - crash-looping"
+            tail -20 /tmp/infinitary.ci.log || true
+            exit 1
+          fi
+          LAST_START_LINE=$(grep -n "starting" /tmp/infinitary.ci.log | tail -1 | cut -d: -f1)
+          LAST_EXIT_LINE=$(grep -n "exited (rc=" /tmp/infinitary.ci.log | tail -1 | cut -d: -f1)
+          if [ -n "${LAST_EXIT_LINE:-}" ] && [ -n "${LAST_START_LINE:-}" ] && [ "$LAST_EXIT_LINE" -gt "$LAST_START_LINE" ]; then
+            echo "FAIL: the app exited after its last start - crash-looping"
+            tail -20 /tmp/infinitary.ci.log || true
+            exit 1
+          fi
+          echo "OK: launch is the unpackaged source-build path (electron + out/main/index.js)"
+          echo "OK: sandbox-off notice absent; app alive on the source-build run"
+          echo "=== Option-B evidence recorded above (also in /tmp/infinitary.log in the boot-logs artifact) ==="
+
+          # Image-size evidence for the A-vs-B weighing (the .deb path baked a
+          # ~100 MB package + its deps; the source build carries out/ +
+          # node_modules + the checkout). Printed here and in the build step's
+          # duration above; both numbers land in the PR body.
+          docker image inspect infinitary-webtop:test --format 'IMAGE_SIZE_BYTES={{.Size}}' || true
+
+          # ── HEADLESS-CONFIG proof: the image seeds the OmniRoute connection,
+          # so a fresh container is configured with no UI pass ──
+          # The account store is DATA (docker/infinitary-seed/ -> the image's
+          # /opt/infinitary-seed, installed into the data folder at build time).
+          # Assert all three of it survived the build and the boot:
+          #   1. the seed tree is in the image;
+          #   2. the connection is installed in abc's data folder by the FIRST
+          #      BOOT seed, with the modes the app gives its own store (0700
+          #      folders, 0600 auth) and owned by abc - /config is a named
+          #      volume, so this is the only place the install can be observed;
+          #   3. Diagnostics is OFF - the managed policy is at /etc/infinitary.
+          # A DB row is NOT asserted here: the app creates and migrates the
+          # schema on its first open, so the rows are read by the app, not
+          # readable by a probe with no better-sqlite3. The app log and the
+          # self-check are the evidence for the rows.
+          echo "=== Headless-config proof: seeded OmniRoute connection + Diagnostics off ==="
+          docker exec "$CONTAINER_NAME" test -f /opt/infinitary-seed/accounts/registry.json \
+            && echo "OK: seed tree is in the image" \
+            || { echo "FAIL: /opt/infinitary-seed/accounts/registry.json is missing from the image"; exit 1; }
+
+          SEED_ACCT="/config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json"
+          if docker exec -u abc "$CONTAINER_NAME" test -f "$SEED_ACCT"; then
+            echo "OK: the seeded connection is installed in abc's data folder"
+            SEED_MODES="$(docker exec -u abc "$CONTAINER_NAME" sh -c '
+              stat -c "%a %n" /config/.config/infinitary/accounts \
+                           /config/.config/infinitary/accounts/fm-custom-0000000000000001 \
+                           /config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001 \
+                           '"$SEED_ACCT"' 2>/dev/null')"
+            echo "--- modes (app store: 0700 folders, 0600 auth) ---"
+            printf '%s\n' "$SEED_MODES"
+            if ! printf '%s' "$SEED_MODES" | grep -q '^700 .*accounts$'; then
+              echo "FAIL: accounts/ is not mode 0700 - the app's own store mode"; exit 1
+            fi
+            if ! printf '%s' "$SEED_MODES" | grep -q '^600 .*custom-auth.json$'; then
+              echo "FAIL: custom-auth.json is not mode 0600 - the file that would hold a key"; exit 1
+            fi
+            echo "OK: store modes match the app's own (0700 folders, 0600 auth)"
+          else
+            echo "FAIL: the seeded connection is not in abc's data folder ($SEED_ACCT)"
+            echo "      - the build-time seed run did not install it, or boot replaced it"
+            docker exec -u abc "$CONTAINER_NAME" sh -c 'ls -laR /config/.config/infinitary/accounts 2>/dev/null' || true
+            exit 1
+          fi
+
+          # The registry must name the same provider/account the folder does: a
+          # mismatch is a connection that silently never attaches (the vault
+          # attaches by providerId, and a non-matching id is never attached).
+          SEED_REGISTRY="$(docker exec -u abc "$CONTAINER_NAME" sh -c 'cat /config/.config/infinitary/accounts/registry.json 2>/dev/null' || true)"
+          if printf '%s' "$SEED_REGISTRY" | grep -q 'fm-custom-0000000000000001' \
+            && printf '%s' "$SEED_REGISTRY" | grep -q 'acct_0000000000000001'; then
+            echo "OK: registry.json names the seeded provider and account"
+          else
+            echo "FAIL: registry.json does not name the seeded ids: ${SEED_REGISTRY:-<empty>}"
+            exit 1
+          fi
+
+          # Diagnostics off, as the app's own administrator policy. /etc/infinitary
+          # is read on every system (src/core/policy/readPolicy.ts) and
+          # disableDiagnostics drops the install ID and refuses sends.
+          if docker exec "$CONTAINER_NAME" sh -c 'grep -q "\"disableDiagnostics\"[[:space:]]*:[[:space:]]*true" /etc/infinitary/managed-policy.json 2>/dev/null'; then
+            echo "OK: Diagnostics is off by managed policy (/etc/infinitary/managed-policy.json)"
+            docker exec "$CONTAINER_NAME" sh -c 'cat /etc/infinitary/managed-policy.json' || true
+          else
+            echo "FAIL: /etc/infinitary/managed-policy.json does not turn Diagnostics off"
+            exit 1
+          fi
+
+          # (The DB rows are written on FIRST BOOT, not at build time -
+          # better-sqlite3 is compiled for Electron's ABI - so the assertion that
+          # they landed lives with the boot-log audit further down, where the
+          # boot log is already pulled to the runner.)
+          echo "=== Headless-config proof complete ==="
+
           # ── BOOT-PATH gate: the boot log itself must show a healthy boot ──
           # End-state probes above can pass even when the boot path was broken
           # (CI run 50098951417: self-check.sh ran as an init script, blocked
@@ -181,6 +393,202 @@ jobs:
             exit 1
           fi
           echo "Boot log audit passed: all init scripts exited 0, self-check not in the init path, init completed."
+
+          # 4. The seed landed on FIRST BOOT, as abc. Both halves: the account
+          #    store (the connection) and the DB rows (which point the first
+          #    mate at it). Neither is applied at build time - /config is a
+          #    named volume, so build-time writes under it are shadowed on
+          #    first run, and the build would own the folder as uid 911 while
+          #    abc is uid 1000 (CI run 50542155885: EACCES crash loop).
+          #    Init-order audit: the store install now prints the seed script's
+          #    own "--no-accounts" line (the store-only foreground pass); the
+          #    rows are applied later by the background supervisor, whose
+          #    "settings rows applied" line goes to /tmp/infinitary.log, so
+          #    that half is asserted from the pulled app log below.
+          if grep -q 'seed-infinitary-settings' "$BOOT_LOG"; then
+            echo "OK: the seed ran during boot"
+            grep -E 'seed-infinitary-settings|connection store installed|settings rows applied' "$BOOT_LOG" | head -8 || true
+            if grep -q 'WARNING: connection-store install failed' "$BOOT_LOG"; then
+              echo "FAIL: the seed reported a failure during boot"
+              exit 1
+            fi
+            if ! grep -q -- '--no-accounts: installed the account store' "$BOOT_LOG"; then
+              echo "FAIL: the boot-time seed did not report the account-store install - the store is what makes the container pre-configured"
+              exit 1
+            fi
+          else
+            echo "FAIL: the seed never ran during boot - a fresh container would start at its first-run gate, not pre-configured"
+            exit 1
+          fi
+
+          # 4a. The app must have ACCEPTED its own data folder. The seed used
+          #     to pre-create the settings table, which made the app's
+          #     compatibility guard refuse the whole folder - "This version
+          #     cannot open your saved work", rc=65 on every launch (CI run
+          #     50544720664). Assert the refusal never appears: it is the
+          #     symptom that fix addressed, and it is silent otherwise.
+          if grep -q 'cannot open your saved work' "$BOOT_LOG"; then
+            echo "FAIL: the app refused its data folder (unsupported saved data) - the seed must not create schema the app does not know"
+            grep -E 'cannot open your saved work|newer version of Infinitary' "$BOOT_LOG" | head -3 || true
+            exit 1
+          fi
+          echo "OK: the app accepted its data folder (no saved-data refusal)"
+
+          # 4b. rc=65 (RUN_REFUSED_EXIT) is terminal for the app, so the
+          #     supervisor must NOT retry it. A crash loop here reads as a
+          #     timeout far from the cause; assert the refusal is reported and
+          #     the loop stopped instead.
+          if grep -q 'REFUSED to start (rc=65)' "$BOOT_LOG"; then
+            echo "FAIL: the app refused to start and the supervisor reported it - see the lines above"
+            grep -E 'REFUSED to start|before-source-run' "$BOOT_LOG" | head -3 || true
+            exit 1
+          fi
+          echo "OK: no terminal start refusal (rc=65) during boot"
+
+          # 4a-iii. INIT-ORDER / WALL-CLOCK gate (the captain's boot-log ask):
+          #     no init script may block the sequence behind a foreground wait.
+          #     The lsio init prints one line per script and its own lines
+          #     carry NO timestamps, so each audited start-*.sh brackets its
+          #     foreground work with a plain epoch stamp -
+          #     "[init-clock] <script> <epoch>" (date +%s on the container's
+          #     clock, so it reads the same on a real host and in CI) - and
+          #     this gate measures the span between a script's first and last
+          #     stamp inside its "executing"/"exited" window in the boot log.
+          #
+          #     Budgets (wall-clock, container-side):
+          #       start-codeserver.sh    10s  (nohup, returns instantly)
+          #       start-infinitary.sh    30s  (file-copy seed + supervisor launch)
+          #       start-ninerouter.sh    15s  (chowns + nohup; wait/config moved
+          #                                    to the background subshell)
+          #       start-ohmyzsh.sh       15s  (whole script backgrounded)
+          #       start-omniroute.sh     15s  (chowns + supervisor launch; the
+          #                                    healthz wait + combo create moved
+          #                                    to the background subshell)
+          #       start-sshd.sh         120s  (first boot: apt install of
+          #                                    openssh-server + 15s listen check)
+          #       start-tailscale.sh     15s  (daemon + sleep 2 + status check)
+          #     A future foreground wait on a service that starts later in the
+          #     filename order (the class of bug in the captain's host boot
+          #     log: 180s in start-infinitary + up to 180s in start-omniroute +
+          #     a 300s-bounded 9Router wait, all before sshd could start)
+          #     breaches its script's budget and fails here by name.
+          #     The TOTAL span across all scripts is asserted too, so the
+          #     aggregate cannot rot even if the per-script split is moved.
+          echo "=== Auditing custom-init wall time (no foreground waits) ==="
+          INIT_TIMINGS="$(grep -E '\[custom-init\]|\[ls.io-init\]' "$BOOT_LOG" || true)"
+
+          # Per-script budgets, measured from the [init-clock] epoch stamps the
+          # boot scripts print at the edges of their foreground work (every
+          # start-*.sh under audit stamps at least one; the stamp is plain
+          # `date +%s` on the container clock, so it works on any host, not
+          # just CI). A script whose stamps span more than its budget is
+          # blocking the sequence with a foreground wait - the regression this
+          # gate exists to catch. A script with NO stamps at all is a gap in
+          # the instrumentation and fails too: unmeasured is unbounded.
+          check_script_budget() {
+            local script="$1" budget="$2"
+            local exec_line exit_line
+            exec_line=$(grep -n "\[custom-init\] ${script}: executing" "$BOOT_LOG" | tail -1 | cut -d: -f1)
+            exit_line=$(grep -n "\[custom-init\] ${script}: exited" "$BOOT_LOG" | tail -1 | cut -d: -f1)
+            [ -n "$exec_line" ] && [ -n "$exit_line" ] || return 0
+            local firstStamp lastStamp
+            firstStamp=$(sed -n "${exec_line},${exit_line}p" "$BOOT_LOG" | grep -oE "\[init-clock\] ${script} [0-9]+" | head -1 | awk '{print $3}')
+            lastStamp=$(sed -n "${exec_line},${exit_line}p" "$BOOT_LOG" | grep -oE "\[init-clock\] ${script} [0-9]+" | tail -1 | awk '{print $3}')
+            if [ -z "$firstStamp" ] || [ -z "$lastStamp" ]; then
+              echo "FAIL: ${script} printed no [init-clock] stamps between its executing/exited lines - foreground wall time unmeasurable (add the stamp pair; unmeasured is unbounded)"
+              return 1
+            fi
+            local span=$((lastStamp - firstStamp))
+            if [ "$span" -gt "$budget" ]; then
+              echo "FAIL: ${script} spent ${span}s (> ${budget}s budget) in the init sequence - it is blocking the boot with a foreground wait; move the wait into the backgrounded half (hermes-webtop pattern, see the script's init-order-audit comments)"
+              return 1
+            fi
+            echo "OK: ${script} within its ${budget}s budget (${span}s observed)"
+            return 0
+          }
+          INIT_AUDIT_FAIL=0
+          check_script_budget start-codeserver.sh 10 || INIT_AUDIT_FAIL=1
+          check_script_budget start-infinitary.sh 30 || INIT_AUDIT_FAIL=1
+          check_script_budget start-ninerouter.sh 15 || INIT_AUDIT_FAIL=1
+          check_script_budget start-ohmyzsh.sh 15 || INIT_AUDIT_FAIL=1
+          check_script_budget start-omniroute.sh 15 || INIT_AUDIT_FAIL=1
+          check_script_budget start-sshd.sh 120 || INIT_AUDIT_FAIL=1
+          check_script_budget start-tailscale.sh 15 || INIT_AUDIT_FAIL=1
+
+          # Aggregate: the whole observed custom-init sequence (first stamp to
+          # last stamp across ALL scripts) must stay under one bound, so the
+          # sum of many small regressions still fails.
+          INIT_ALL_STAMPS=$(grep -oE '\[init-clock\] [a-z0-9.-]+\.sh [0-9]+' "$BOOT_LOG" | awk '{print $3}' | sort -n || true)
+          if [ -n "$INIT_ALL_STAMPS" ]; then
+            INIT_FIRST=$(printf '%s\n' "$INIT_ALL_STAMPS" | head -1)
+            INIT_LAST=$(printf '%s\n' "$INIT_ALL_STAMPS" | tail -1)
+            INIT_WALL=$((INIT_LAST - INIT_FIRST))
+            INIT_WALL_BOUND="${INIT_WALL_BOUND:-240}"
+            echo "custom-init aggregate wall time: ${INIT_WALL}s (bound: ${INIT_WALL_BOUND}s)"
+            if [ "$INIT_WALL" -gt "$INIT_WALL_BOUND" ]; then
+              echo "FAIL: the custom-init sequence took ${INIT_WALL}s (> ${INIT_WALL_BOUND}s) - a start-*.sh is holding the sequence"
+              INIT_AUDIT_FAIL=1
+            fi
+          else
+            echo "FAIL: no [init-clock] stamps in the boot log - the wall-time gate cannot measure anything"
+            INIT_AUDIT_FAIL=1
+          fi
+
+          printf '%s\n' "$INIT_TIMINGS" | head -24 || true
+          if [ "$INIT_AUDIT_FAIL" -eq 1 ]; then
+            exit 1
+          fi
+          echo "OK: custom-init wall-time gate passed - no init script blocked the boot sequence"
+
+          # 4a-ii. The settings ROWS must actually be in the database. The
+          #       green run 50548796385 proved the gap: the app was healthy and
+          #       every assertion passed, but the rows never landed, because
+          #       the applier sat after `electron ... run` and a healthy app
+          #       never returns. A live app plus a migrated DB is the only state
+          #       this can be checked in, and that is exactly the state the
+          #       boot test reaches. firstmate-model is the row that matters -
+          #       it is what points the first mate at the seeded connection.
+          # Read it through the seed script's own path, which already knows how
+          # to find and load the app's better-sqlite3 (the image's system node
+          # cannot necessarily load an Electron-ABI addon). A read-only probe of
+          # one row, so this is safe against a running app.
+          ROWS_PROBE="$(docker exec -u abc "$CONTAINER_NAME" sh -c '
+            NODE_PATH="$(dirname /opt/infinitary/node_modules/better-sqlite3)" \
+            node -e "
+              const Database = require(\"/opt/infinitary/node_modules/better-sqlite3\");
+              const db = new Database(\"/config/.config/infinitary/firstmate.db\", { readonly: true });
+              const row = db.prepare(\"SELECT value FROM settings WHERE key = ?\").get(\"firstmate-model\");
+              console.log(row ? row.value : \"ABSENT\");
+              db.close();
+            " 2>/dev/null' || true)"
+          if echo "$ROWS_PROBE" | grep -q 'fm-custom-0000000000000001'; then
+            echo "OK: the settings rows landed - firstmate-model points at the seeded connection"
+          else
+            echo "FAIL: firstmate-model is not the seeded connection: ${ROWS_PROBE:-<unreadable>}"
+            docker exec "$CONTAINER_NAME" sh -c 'ls -la /config/.config/infinitary/ 2>/dev/null' || true
+            exit 1
+          fi
+
+          # 4b. The seed must have actually reached the data folder. The
+          #     account store lives under /config, which is a named volume, so
+          #     this asserts the files are there AND owned by abc - the exact
+          #     failure mode of run 50542155885 was a root-owned folder that
+          #     the app could not write.
+          if docker exec "$CONTAINER_NAME" test -f /config/.config/infinitary/accounts/registry.json \
+             && docker exec "$CONTAINER_NAME" test -f /config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json; then
+            echo "OK: the seeded connection is present in the data folder after boot"
+          else
+            echo "FAIL: the seeded connection is not in /config/.config/infinitary/accounts after boot"
+            exit 1
+          fi
+          OWNER=$(docker exec "$CONTAINER_NAME" stat -c '%u' /config/.config/infinitary/accounts)
+          ABC_UID=$(docker exec "$CONTAINER_NAME" id -u abc)
+          if [ "$OWNER" = "$ABC_UID" ]; then
+            echo "OK: the data folder is owned by abc (uid $OWNER)"
+          else
+            echo "FAIL: /config/.config/infinitary/accounts is owned by uid $OWNER, not abc ($ABC_UID) - the app cannot write its own files"
+            exit 1
+          fi
 
           # Run the self-check (it has its own port-polling loop for all
           # services, including 9Router on 7352, OmniRoute on 20128 and sshd on
@@ -227,6 +635,12 @@ jobs:
           # sees the init sequence without downloading the artifact.
           echo "=== Boot log excerpt: custom-init sequence ==="
           grep -E '\[custom-init\]|\[ls.io-init\]|exited|Traceback' /tmp/boot-logs/container-boot.log 2>/dev/null | head -80 || true
+
+          # Option-B evidence (issue #11): keep the app's own log (the launch
+          # line + startup output the sandbox-absence grep reads) in the
+          # artifact even when the container is already gone.
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/boot-logs/infinitary.log 2>/dev/null || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/boot-logs/infinitary-supervisor.log 2>/dev/null || true
 
           ls -la /tmp/boot-logs/
 

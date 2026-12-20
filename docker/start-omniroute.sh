@@ -1,6 +1,11 @@
 #!/bin/bash
 source /custom-cont-init.d/common.sh || exit 1
 
+# INIT-ORDER AUDIT stamps (CI's wall-time gate, budget 15s): the foreground is
+# the chown + supervisor launch only; serve's healthz wait and the fresh-init
+# config run in the background subshell below.
+echo "[init-clock] start-omniroute.sh $(date +%s)"
+
 # Prep nodejs npm for OmniRoute
 chown abc:abc -R /usr/local/bin/omniroute
 
@@ -29,6 +34,14 @@ export STREAM_READINESS_MAX_TIMEOUT_MS=600000
 # requireLogin flip, combo create) keeps executing while it holds the port.
 # A bare `nohup omniroute serve &` never restarted a dead serve process, leaving
 # the webtop routerless until the container was rebuilt.
+#
+# INIT-ORDER AUDIT (the hermes-webtop pattern): the fresh-init block runs in the
+# background too. The lsio init runs /custom-cont-init.d/start-*.sh in filename
+# order and start-sshd.sh/start-tailscale.sh come AFTER this one alphabetically,
+# so the old foreground 180-attempt healthz wait (and the unbounded combo
+# retry) held those scripts' starts for minutes on a fresh volume - the captain's
+# host boot log showed start-omniroute.sh itself blocking up to 180s on its own
+# healthz. Only chown/env setup (instant) remains in this script's foreground.
 #
 # flock on a dedicated lockfile makes this loop start exactly once per container:
 # a re-run of this init script (or a second boot) is a no-op while the loop is
@@ -65,24 +78,34 @@ OMNIROUTE_RESTART_DELAY="${OMNIROUTE_RESTART_DELAY:-3}"
     done
 ) 9> "$OMNIROUTE_LOCK" >> "$OMNIROUTE_SUPERVISOR_LOG" 2>&1 &
 
+# Fresh-volume initialization runs in the BACKGROUND (hermes-webtop pattern:
+# only instant work stays in an init script's foreground). The healthz wait is
+# bounded and non-fatal, and the combo retry is bounded too: a retry loop with
+# no exit path was the other half of the foreground stall - on a serve that
+# never came up it would have hung this script (and every script after it)
+# forever.
+(
 if [ "$INIT_OMNIROUTE" -eq "1" ]; then
     echo "[start-omniroute] OmniRoute is fresh. Creating auto-fastest combo..."
 
-    # Wait for OmniRoute to be ready
+    # Wait for OmniRoute to be ready (bounded, non-fatal: this runs in the
+    # background, so a slow serve costs nothing at boot; if it never answers,
+    # the config steps are skipped loudly instead of hanging the init)
     MAX_ATTEMPTS=180
+    OMNI_READY=0
     for ((attempt=1; attempt<=MAX_ATTEMPTS; attempt++)); do
         echo "[start-omniroute] Waiting for OmniRoute to be ready (attempt $attempt/$MAX_ATTEMPTS)..."
         
         if curl -s --max-time 3 -o /dev/null -w "%{http_code}" http://localhost:20128/healthz | grep -q "200"; then
+            OMNI_READY=1
             break
-        fi
-        if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
-            echo "[start-omniroute] Error: OmniRoute failed to start after $MAX_ATTEMPTS attempts."
-            exit 1
         fi
         sleep 1
     done
-
+    if [ "$OMNI_READY" -ne 1 ]; then
+        echo "[start-omniroute] ERROR: OmniRoute did not answer /healthz within $MAX_ATTEMPTS s - skipping fresh-init config (the supervisor keeps restarting serve; re-run this script by hand once it is up)." 
+        exit 1
+    fi
 
     # Switch OmniRoute to not require login for now, can enable later
     echo "[start-omniroute] Switching OmniRoute to not require login..."
@@ -94,12 +117,27 @@ if [ "$INIT_OMNIROUTE" -eq "1" ]; then
     conn.close()
     "
 
-    # Create auto-fastest combo (.50 change cli that needs --models)
-    while ! omniroute combo create auto-fastest --strategy auto --models '["oc/deepseek-v4-flash-free","oc/big-pickle","opencode-zen/deepseek-v4-flash-free","opencode-zen/hy3-free","opencode-zen/mimo-v2.5-free","opencode-zen/north-mini-code-free","opencode-zen/nemotron-3-ultra-free","opencode-zen/big-pickle"]' ; do
-        echo "[start-omniroute] omniroute still not ready yet, retrying..."
+    # Create auto-fastest combo (.50 change cli that needs --models).
+    # BOUNDED retry (was unbounded): the old `while ! ...; do sleep 3; done`
+    # had no exit path, so a serve that died mid-init would spin forever in
+    # the foreground of this script. 40 attempts x 3s = 120s covers a healthy
+    # serve's own boot; past that, fail loudly in the background log instead
+    # of hanging (the supervisor restarts serve; re-run the script by hand).
+    OMNI_COMBO_OK=0
+    for ((combo_attempt=1; combo_attempt<=40; combo_attempt++)); do
+        if omniroute combo create auto-fastest --strategy auto --models '["oc/deepseek-v4-flash-free","oc/big-pickle","opencode-zen/deepseek-v4-flash-free","opencode-zen/hy3-free","opencode-zen/mimo-v2.5-free","opencode-zen/north-mini-code-free","opencode-zen/nemotron-3-ultra-free","opencode-zen/big-pickle"]' ; then
+            OMNI_COMBO_OK=1
+            break
+        fi
+        echo "[start-omniroute] omniroute still not ready yet, retrying ($combo_attempt/40)..."
         sleep 3
     done
-    echo "[start-omniroute] OmniRoute Combo auto-fastest created!"
+    if [ "$OMNI_COMBO_OK" -eq 1 ]; then
+        echo "[start-omniroute] OmniRoute Combo auto-fastest created!"
+    else
+        echo "[start-omniroute] ERROR: combo create kept failing after 40 attempts - fresh-init config incomplete; re-run this script by hand once serve is healthy." 
+        exit 1
+    fi
 
     # Enable OmniRoute MCP if not already enabled
     # if omniroute mcp status --json 2>/dev/null | python3 -c "import sys,json;exit(0 if json.load(sys.stdin).get('enabled') else 1)"; then
@@ -115,5 +153,10 @@ if [ "$INIT_OMNIROUTE" -eq "1" ]; then
 else
     echo "[start-omniroute] OmniRoute is already initialized. Skipping..."
 fi
+
+) &
+disown 2>/dev/null || true
+echo "[init-clock] start-omniroute.sh $(date +%s)"
+echo "[start-omniroute] fresh-init runs in the background (log: $OMNIROUTE_SUPERVISOR_LOG)"
 
 EOF

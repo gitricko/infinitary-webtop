@@ -2,6 +2,8 @@
 
 A browser-based Ubuntu MATE desktop (LinuxServer.io webtop base) with LLM routing built in — the runtime shell the Infinitary app is built into.
 
+> **🤖 AI agents: read this first.** Before changing anything in this repo or opening a PR, load the [developing-in-infinitary-webtop skill](.agents/skills/webtop-development/SKILL.md) — the non-negotiables, the boot model, the validation ladder, the known pitfalls with their CI evidence, and what "done" means here. It points into the other `.agents/skills/` (`ci-lint-check`, `ci-log-capture`, `dependency-version-check`, `docker-test-shell`) instead of duplicating them.
+
 <p align="center">
 <!-- versions-begin: managed by scripts/sync-badges.sh — do not edit between markers -->
   <a href="https://www.npmjs.com/package/omniroute">
@@ -40,7 +42,7 @@ Open this repo in a GitHub Codespace, start the container, and you get:
 - code-server IDE on port `8888`
 - [OmniRoute](https://www.npmjs.com/package/omniroute) multi-provider LLM router on port `20128` (primary router, auto-failover)
 - [9Router](https://github.com/decolua/9router) free-LLM proxy on port `7352` with the `auto-fastest` combo pre-configured
-- [Infinitary](https://getinfinitary.com/downloads/) desktop app baked in and started windowless on container boot — control it from the Infinitary app on your own computer
+- [Infinitary](https://getinfinitary.com/downloads/) desktop app built from source at a pinned release tag and started windowless on container boot — control it from the Infinitary app on your own computer
 - zsh + oh-my-zsh default shell
 - SSH on host port `2222` — public-key auth by default, optional volume-persisted password ([setup](#🔑-ssh-access-key-and-password))
 - Tailscale for secure remote access
@@ -96,24 +98,58 @@ make colima-start
 make colima-stop
 ```
 
-## The Infinitary app (baked in)
+## The Infinitary app (baked in, from source)
 
-The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image: the Dockerfile downloads the `.deb` from the vendor's release CDN (`ARG INFINITARY_VERSION` — the single source of truth, same as every other pin here), verifies it against the release's published SHA-256, and installs it at build time. There is nothing to `docker cp` and no manual install step.
+The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image **built from source** ([issue #11](https://github.com/gitricko/infinitary-webtop/issues/11), option B): the Dockerfile clones `infinitary-labs/infinitary-apps` at the pinned release tag (`ARG INFINITARY_VERSION` + `ARG INFINITARY_SHA` — the exact commit the tag points at, verified at build time), runs `pnpm install --frozen-lockfile` and the production `pnpm build`, and ships the built tree under `/opt/infinitary` (build output `out/`, `node_modules/`, `resources/`, and the source tree the app's own self-source reads use). There is nothing to `docker cp` and no manual install step.
 
-On container boot, `docker/start-infinitary.sh` starts it the way the app's own headless docs describe — `infinitary run`, windowless, under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. Its state lives in `~/.local/share/infinitary` on the persistent `/config` volume, so sign-ins and saved work survive restarts and image upgrades.
+Why from source: the packaged `.deb`'s launcher adds `--no-sandbox` where Chromium's sandbox cannot start (an unprivileged container), and the packaged app then shows the “Infinitary cannot turn its sandbox on here” dialog. An **unpackaged run from source never asks** — the app's startup check (`src/main/linuxStartup.ts`) only fires for packaged runs — so building from source and launching unpackaged makes the dialog structurally impossible, independent of container capabilities. A source build also has no in-place updater: the pin in the Dockerfile *is* the version control (bump via `make check-deps-fix`, rebuild — the distro-package way, with no stub needed).
+
+On container boot, `docker/start-infinitary.sh` starts that build windowless — `node_modules/electron/dist/electron out/main/index.js run --no-sandbox`, the unpackaged-run launch (`run` is the app's headless command, docs: “A computer with no screen”) — under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. `--no-sandbox` is still passed on purpose: Chromium's own sandbox (not the dialog) cannot start in an unprivileged container, and the windowless run reports sandbox-off and runs anyway. Its state lives in `~/.config/infinitary` (Electron's XDG data dir; `~` is the persistent `/config` volume in this image) — the **same data folder the installed app opens** (docs: saved-data-compatibility — a run from source and the installed app share `<appData>/infinitary`, and the source run keeps a rollback copy of the record in `before-source-run/` when the build changes how it is saved) — so sign-ins and saved work survive restarts and image upgrades, and carry over from a `.deb`-run container on the same volume.
 
 First-run notes:
 
-- The app has **no fixed port** — its task channel (`infinitary-axi` and friends) listens on an ephemeral loopback port of its own — so there is nothing to map or curl. `self-check` verifies it with a process check on the app's `run` marker (warning-level: a fresh container with no subscription connected has no running first mate, and boot succeeds regardless).
-- To use it, install the [Infinitary desktop app](https://getinfinitary.com/downloads/) on your own computer, then run `infinitary link` inside the container (e.g. `docker exec -u abc infinitary-webtop infinitary link`) and paste the one-time link into the desktop app at its first launch — the [app's headless guide](https://docs.getinfinitary.com/a-computer-with-no-screen/) walks through it.
-- The app's in-place updater is stubbed out in the image so the running version stays the one the image pins — the distro-package way. Bump `INFINITARY_VERSION` (via `make check-deps-fix`) and rebuild to upgrade.
+- The app has **no fixed port** — its task channel (`infinitary-axi` and friends) listens on an ephemeral loopback port of its own — so there is nothing to map or curl. `self-check` verifies it with a process check on the app's `run` marker plus a launch-path check that the running process is the source-build one (warning-level: a fresh container with no subscription connected has no running first mate, and boot succeeds regardless).
+- To use it, install the [Infinitary desktop app](https://getinfinitary.com/downloads/) on your own computer, then join the container's run from it with the one-time link the app's headless guide describes ([app's headless guide](https://docs.getinfinitary.com/a-computer-with-no-screen/)). The packaged `infinitary link` CLI is not in the image (there is no package); the link flow runs through the desktop app pairing with the container's windowless run.
+- **Seeing the UI in webtop (manual, until pairing automation lands).** The windowless `run` has no window — its pages draw on a private Xvfb display the app starts for itself — so there is nothing to look at in the webtop desktop. To open a real window inside webtop instead (same data folder, same first mate), stop the headless run and relaunch windowed on the webtop's display, from a terminal **as `abc`** (no `runuser`/`sudo` needed — you are already the user; `runuser` is root-only and refuses `abc`):
+
+  ```bash
+  # 1. stop the supervisor + the headless run (the single-instance lock refuses a second app)
+  pkill -f 'start-infinitary'
+  pkill -f 'out/main/index.js'
+
+  # 2. launch windowed on the webtop's display (no `run` word = windowed mode)
+  #    `echo $DISPLAY` should print `:0` in a webtop terminal; if empty (SSH session), add `env DISPLAY=:0`
+  nohup /opt/infinitary/node_modules/electron/dist/electron --no-sandbox \
+    /opt/infinitary/out/main/index.js >/tmp/infinitary-ui.log 2>&1 &
+  ```
+
+  The window appears in the webtop desktop (port 3000). `--no-sandbox` stays for the same reason as the boot path (Chromium's sandbox can't start unprivileged; the dialog stays structurally impossible either way). To get the baked-in headless run back: kill the windowed app (`pkill -f 'out/main/index.js'`) and restart the container — the supervisor is part of boot, so a restart is the clean way back.
+- **Pre-setting settings headlessly (`scripts/seed-infinitary-settings.sh`).** Infinitary's settings are **not one file**: the main store is one SQLite DB (`~/.config/infinitary/firstmate.db`, table `settings(key, value)`, ~50 JSON rows, zod-validated on read), integrations are plain JSON files (`~/.config/infinitary/integrations/settings.json`), and **secrets live in the OS keyring** (Secret Service / GNOME Keyring over D-Bus) — which a headless container has no daemon for, so sign-ins are the one thing that can't be templated and must go through the paired desktop app. There is no settings CLI (`run --settings` is only a PATH list). The seed script presets the DB rows a headless container benefits from using the app's own bundled `better-sqlite3` and the app's own upsert, refusing to touch a running app's data, keeping existing rows unless `--force`, and accepting a custom `{ key: value }` file with `--file`. Run it before the first boot (or after stopping the app); the app applies its migrations on first open and the seeded rows survive. In the image, `start-infinitary.sh` installs the account-store half in its foreground and the rows half runs from its backgrounded supervisor once the app's schema exists (init-order audit: nothing waits in an init script's foreground); it is idempotent, so a restart changes nothing and a container that has since connected its own is never clobbered.
+- **Zero-click headless configuration — the image ships pre-configured.** A fresh container starts with the OmniRoute connection already connected and the first mate already pointed at it; there is no UI pass and no typing. The image carries the connection as **data** (`docker/infinitary-seed/`, copied into `/opt/infinitary-seed` and applied to the data folder on **first boot** — never at build time, because `/config` is a named volume, so anything written under it during the build is shadowed by the empty volume on first run):
+
+  | What | Where | Why there |
+  |---|---|---|
+  | the connection itself | `~/.config/infinitary/accounts/<providerId>/<accountId>/custom-auth.json` + `accounts/registry.json` | a custom connection's whole definition lives in the account store, **never** in the DB; the vault attaches these files at boot |
+  | the first mate's pick | DB rows `firstmate-model`, `firstmate-account`, `model-slots`, `first-run`, `appearance`, `routing`, `launch` | these are settings rows, so they go in the DB |
+  | Diagnostics **off** | `/etc/infinitary/managed-policy.json` | the app's own administrator policy — see below |
+
+  The ids are the image's own fixed values, `fm-custom-0000000000000001` / `acct_0000000000000001`. The provider id **must** match `isCustomApiProvider`'s regex (`/^fm-custom-[a-f0-9]{16}$/`, `src/shared/customApi.ts`) or the vault never attaches it and the connection silently vanishes; the account id is unvalidated. Both are chosen so they read as seeded and can never collide with a real random one. The ids are **not** part of the check fingerprint, so fixing them does not disturb proof validation.
+
+  **Why data and not a copied DB:** a configured container's DB sits at a `schema_migrations` *higher* than the pinned tag (177 vs 68 at v0.8.19), and `assertSavedDataCompatible` refuses a history it does not know — "This version cannot open your saved work". Data files migrate with the app; a DB file cannot.
+
+  **Why the check runs on first start:** the seeded proof store is **empty** on purpose. The connection states the *server's* context (262144, OmniRoute's `context_length`) with an output limit OmniRoute does not publish (128000, typed — `assertCustomModelLimits` requires `0 < output < context`, and the app's own reader finds no `max_output_tokens` on this server). A carried-over proof would be a check made on another machine against numbers that may not match, so the app makes its own check against *this* container's OmniRoute. The lsio init runs `start-*.sh` in filename order, which puts `start-infinitary.sh` (i) **before** `start-omniroute.sh` (o) — so an earlier version waited for OmniRoute's `/healthz` in the script's foreground, and on a cold boot that wait could never succeed: it burned its full 180 s bound on every fresh container while sshd and tailscale stood behind it. The wait is **gone** (init-order audit): the supervisor probes `/healthz` in the background and records a marker once the router answers, the connection-store files are installed in the foreground (plain file copies, milliseconds), and the settings rows are applied by the background row-applier once the app's schema exists. With no OmniRoute the app still starts, its connection just comes up unchecked and `self-check` reports it as a warning.
+
+  **Diagnostics is off, and cannot be turned back on from the UI.** `/etc/infinitary/managed-policy.json` holds `{ "disableDiagnostics": true }`, read on every system (`src/core/policy/readPolicy.ts` → `folders: ["/etc/infinitary"]`). While that policy holds, `SharingService.followPolicy` drops the install ID and everything queued, `open()` refuses to send, and `setSwitch` refuses to turn it on. This is stronger than seeding a `sharing` row (which a person could flip back), and `/etc` is not writable by `abc`, so the switch cannot be undone from inside the container.
+
+  **Re-seeding by hand:** `make seed-infinitary` (or `docker exec -u abc <container> seed-infinitary`). It is idempotent — it never overwrites a file or a row a container already has, and refuses while the app runs. `--no-accounts` seeds only the DB rows; `--force` replaces what is there. `scripts/check-deps.sh` validates the seed data against the pinned tag (ids, store layout, limits, policy) and **exits non-zero** if it went stale, so a version bump cannot silently ship a connection that never attaches.
+- Bump `INFINITARY_VERSION` (via `make check-deps-fix`, which also rewrites `INFINITARY_SHA` to the tag's commit) and rebuild to upgrade.
 
 Apt lists are stripped from the image to keep it small, so run `apt-get update` inside the container before installing anything else.
 
 ## CI and GHCR
 
 `.github/workflows/docker-publish.yml` builds the image on every PR and push to `main` that touches `docker/**` or the workflow file itself, boots the container, and waits until `http://localhost:3000` and `http://localhost:8888` answer HTTP 200.
-It then asserts OmniRoute's health endpoint (`:20128/healthz`), verifies oh-my-zsh installed for the `abc` user and sshd on `:22`, **audits the boot log itself** (every `[custom-init]` script exited 0, `self-check` never ran in the init path, `[ls.io-init] done.` printed), and runs the container's `self-check`, which polls every service this image ships (Webtop `3000`, code-server `8888`, 9Router `7352`, OmniRoute `20128`, sshd `22`, plus model lists, a Tailscale report, and a disk report) and fails the job only on a critical failure (exit code 2) — warnings, such as a logged-out Tailscale, pass.
+It then asserts OmniRoute's health endpoint (`:20128/healthz`), verifies oh-my-zsh installed for the `abc` user and sshd on `:22`, **audits the boot log itself** (every `[custom-init]` script exited 0, `self-check` never ran in the init path, `[ls.io-init] done.` printed, and a wall-time gate: each init script's foreground span — measured from `[init-clock]` epoch stamps the scripts print — must stay inside a per-script budget, and the whole sequence inside an aggregate bound, so a foreground-wait regression fails the job instead of silently stalling a real host), and runs the container's `self-check`, which polls every service this image ships (Webtop `3000`, code-server `8888`, 9Router `7352`, OmniRoute `20128`, sshd `22`, plus model lists, a Tailscale report, and a disk report) and fails the job only on a critical failure (exit code 2) — warnings, such as a logged-out Tailscale, pass.
 `self-check` never runs during boot itself — it is a post-boot diagnostic only. See [CI boot validation (post-mortem)](#-ci-boot-validation-post-mortem) for why the boot-log audit exists.
 Boot logs (full container boot log, compose log, service logs) are uploaded as a build artifact on every run.
 
@@ -135,7 +171,7 @@ hermes-webtop (the source this repo mirrors) never had this problem because its 
 **The fix, and the gate that keeps it fixed** (all in `.github/workflows/docker-publish.yml`):
 
 - The Dockerfile copies **only `start-*.sh` + `*.json`** into `/custom-cont-init.d`; `self-check` ships solely as `/usr/local/bin/self-check`. The sync tool moved to `scripts/`, outside the image's boot path entirely.
-- After boot, CI **audits the boot log itself**, not just the end state: every `[custom-init]` script must have `exited 0`, `self-check` must never appear in the `[custom-init]` sequence, and `[ls.io-init] done.` must be present. Any violation fails the job.
+- After boot, CI **audits the boot log itself**, not just the end state: every `[custom-init]` script must have `exited 0`, `self-check` must never appear in the `[custom-init]` sequence, `[ls.io-init] done.` must be present, and every script's foreground wall time (its `[init-clock]` epoch stamps) must stay inside its budget with the whole sequence inside an aggregate bound. Any violation fails the job.
 - CI still runs `self-check` post-boot and fails on exit 2, waits on a bounded timer for ports 3000/8888/20128, and uploads the full boot log (`container-boot.log`, `docker-compose.log`, service `/tmp/*.log`) as the `boot-logs-<run_id>` artifact on every run — success or failure. A reviewer (or the supervising agent) validating a PR downloads that artifact and checks the boot sequence printed correctly.
 
 **Never regress to:** copying every `*.sh` into `/custom-cont-init.d`; putting any long-polling or diagnostic script in the init dir; or declaring the boot healthy based only on post-boot port probes. The boot log audit is the gate — if it is ever removed or softened, this failure class returns silently.
@@ -158,13 +194,13 @@ No host ports are mapped for Tailscale; it runs on the internal overlay network.
 
 This image includes [OmniRoute](https://www.npmjs.com/package/omniroute) as the primary multi-provider LLM router with auto-failover, started on container boot by `docker/start-omniroute.sh`.
 It is served (dashboard + API) on port `20128`, exposed on the host.
-On first boot (fresh volume) the script waits for `/healthz`, disables the login requirement, and creates the `auto-fastest` combo; the database lives on the persistent volume at `/config/.omniroute/storage.sqlite`.
+On first boot (fresh volume) a background subshell of the script waits for `/healthz` (bounded, non-fatal — never in the init script's foreground, so no later boot script is held up), disables the login requirement, and creates the `auto-fastest` combo (bounded retry); the database lives on the persistent volume at `/config/.omniroute/storage.sqlite`.
 A flock-guarded supervisor loop keeps `omniroute serve` alive across crashes and re-runs.
 If OmniRoute fails to start, the boot self-check reports it as a critical failure by probing `http://localhost:20128/healthz`, and CI fails the job.
 
 ### Infinitary
 
-This image bakes in the [Infinitary](https://getinfinitary.com/downloads/) desktop app (pinned `INFINITARY_VERSION`) and starts it windowless at boot (`docker/start-infinitary.sh`). It exposes no fixed port; see [The Infinitary app (baked in)](#-the-infinitary-app-baked-in) for first-run and control instructions.
+This image bakes in the [Infinitary](https://getinfinitary.com/downloads/) desktop app **built from source** at the pinned `INFINITARY_VERSION` tag (issue #11, option B) and starts it windowless at boot (`docker/start-infinitary.sh`), unpackaged — which is what makes the sandbox dialog structurally impossible. It exposes no fixed port; see [The Infinitary app (baked in, from source)](#-the-infinitary-app-baked-in-from-source) for first-run and control instructions.
 
 ### 9Router
 

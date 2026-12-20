@@ -86,6 +86,14 @@
 # sshd is started that way instead, idempotently, across restarts.
 set -uo pipefail
 
+# INIT-ORDER AUDIT stamps (CI's wall-time gate, budget 120s): sshd's foreground
+# work is provisioning - on a FIRST boot that includes apt-get installing
+# openssh-server (the package is not in the image), plus the 15s listen check.
+# That is bounded and it is genuine one-time setup, so it keeps its foreground;
+# the budget above is what CI holds it to. Later boots skip the apt path and
+# return in seconds.
+echo "[init-clock] start-sshd.sh $(date +%s)"
+
 echo "[start-sshd] provisioning sshd..."
 
 # --- Config ---------------------------------------------------------------
@@ -488,3 +496,4 @@ if [ "$SSHD_PASSWORD_AUTH" -eq 1 ]; then
 else
     echo "[start-sshd] done. user '$SSHD_USER', key-only auth (password authentication disabled for this boot); keys at $SSH_AUTH_KEYS, password hash at $SSHD_PWD_HASH_FILE."
 fi
+echo "[init-clock] start-sshd.sh $(date +%s)"

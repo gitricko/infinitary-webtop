@@ -4,7 +4,7 @@ VOLUME_NAME=infinitary-webtop-config
 BACKUP_FILE=infinitary_config_backup.tar.gz
 BACKUP_DIR=./backup
 
-.PHONY: start start-codespace stop dev docker-build colima-start colima-stop colima-delete update-image backup restore check-deps check-deps-fix clean
+.PHONY: start start-codespace stop dev docker-build colima-start colima-stop colima-delete update-image backup restore check-deps check-deps-fix seed-infinitary clean
 
 colima-start:
 	colima start --profile infinitary-webtop --cpu 6 --memory 8 --disk 100
@@ -84,6 +84,19 @@ check-deps:
 
 check-deps-fix:
 	./scripts/check-deps.sh --fix
+
+# Preset Infinitary's headless configuration before/without its first windowed
+# run: the account store (the OmniRoute custom connection, as data files under
+# <userData>/accounts/) plus the DB rows that point the first mate at it.
+# The image already does this at BUILD time (docker/Dockerfile copies
+# docker/infinitary-seed to /opt/infinitary-seed and runs this script), so a
+# fresh container is configured with no UI pass; re-running it here is
+# idempotent and never overwrites a file a container already has.
+# See scripts/seed-infinitary-settings.sh --help for the why and for the four
+# places Infinitary keeps its settings. Run as the user that owns the data
+# folder; pass --no-accounts to seed only the DB rows.
+seed-infinitary:
+	./scripts/seed-infinitary-settings.sh
 
 clean:
 	$(MAKE) stop

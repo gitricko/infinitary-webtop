@@ -352,17 +352,27 @@ else
 fi
 
 # ── 1b. Infinitary ─────────────────────────────────────────────────────────
-# The baked Infinitary app (docker/start-infinitary.sh) listens on an ephemeral
-# loopback port of its own — there is NO fixed port to probe — so this is a
-# process check on the app's `run` marker (`~/.local/share/infinitary/run.json`,
-# written by `infinitary run` while it runs): the pid it names must be alive.
+# The baked Infinitary app is a SOURCE BUILD at /opt/infinitary (issue #11,
+# option B): docker/start-infinitary.sh launches it windowless as
+# `node_modules/electron/dist/electron out/main/index.js run --no-sandbox`,
+# unpackaged. The app listens on an ephemeral loopback port of its own — there
+# is NO fixed port to probe — so this is a process check on the app's `run`
+# marker (`~/.config/infinitary/run.json`, written by the run while it
+# runs — the unpackaged run opens the same data folder as the installed app):
+# the pid it names must be alive AND its command line must be the source-build
+# launch path (evidence the packaged path is not what runs).
 # WARNING only, never critical: a fresh container where no subscription is
 # connected yet has no running first mate, and the README contract is that boot
 # succeeds regardless (same stance as Tailscale below).
 section "Infinitary"
 
 if ! should_skip "infinitary"; then
-  INF_DATA_DIR="${HOME%/}/.local/share/infinitary"
+  # Electron's appData follows XDG on Linux, and abc's home is /config in
+  # this image: the run's data folder is <home>/.config/infinitary (CI run
+  # 50429248711's data-area dump). A .local/share/infinitary from an older
+  # probe is also accepted, so the check never regresses to a false warn.
+  INF_DATA_DIR="${HOME%/}/.config/infinitary"
+  [ -f "${HOME%/}/.local/share/infinitary/run.json" ] && INF_DATA_DIR="${HOME%/}/.local/share/infinitary"
   INF_RUN_MARKER="$INF_DATA_DIR/run.json"
   if [ ! -f "$INF_RUN_MARKER" ]; then
     _warn "Run" "no run marker yet ($INF_RUN_MARKER) — app not started or never joined (start-infinitary.sh may still be booting)"
@@ -372,10 +382,51 @@ if ! should_skip "infinitary"; then
     if [ -n "$INF_RUN_PID" ] && kill -0 "$INF_RUN_PID" 2>/dev/null; then
       _ok "Run" "infinitary run alive (pid $INF_RUN_PID)"
       json_add "infinitary" "ok" "run marker present, pid alive" "{\"pid\":${INF_RUN_PID}}"
+      # Launch-path check: the run's /proc cmdline must name the source-build
+      # electron binary and the out/main entry — proof the packaged .deb path
+      # (which triggers the sandbox dialog) is not what runs. Warning-level:
+      # a mismatch means the wrong path, not a dead boot.
+      INF_CMDLINE="$(tr '\0' ' ' < "/proc/${INF_RUN_PID}/cmdline" 2>/dev/null || true)"
+      if [ -n "$INF_CMDLINE" ]; then
+        if printf '%s' "$INF_CMDLINE" | grep -q '/opt/infinitary/out/main/index.js' \
+           && printf '%s' "$INF_CMDLINE" | grep -q 'electron'; then
+          _ok "Source build" "run launched from the source-build path: $INF_CMDLINE"
+          json_add "infinitary" "ok" "source-build launch path" "{\"cmdline\":\"${INF_CMDLINE}\"}"
+        else
+          _warn "Source build" "run pid ${INF_RUN_PID} is not the source-build launch path — expected '/opt/infinitary/... electron ... out/main/index.js', got: $INF_CMDLINE"
+          json_add "infinitary" "warn" "run not on the source-build path" "{\"cmdline\":\"${INF_CMDLINE}\"}"
+        fi
+      fi
     else
       _warn "Run" "run marker present but pid ${INF_RUN_PID:-?} is not alive — app stopped or crash-looping (see /tmp/infinitary.log)"
       json_add "infinitary" "warn" "run marker pid not alive" "{\"pid\":${INF_RUN_PID:-0}}"
     fi
+  fi
+
+  # The image seeds Infinitary's OmniRoute connection as DATA so a fresh
+  # container starts configured with no UI pass (issue #11, follow-on): the
+  # account store under <userData>/accounts/, installed from the image's
+  # /opt/infinitary-seed by scripts/seed-infinitary-settings.sh on FIRST BOOT.
+  # A MISSING store is a warning, not a failure: the boot contract is that the
+  # container comes up either way, and a person who disconnected the seeded
+  # connection (or never had OmniRoute) still has a working app.
+  INF_SEED_ACCT="$INF_DATA_DIR/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json"
+  if [ -f "$INF_SEED_ACCT" ]; then
+    _ok "Headless config" "seeded OmniRoute connection present (fm-custom-0000000000000001 / acct_0000000000000001)"
+    json_add "infinitary" "ok" "seeded custom connection installed" "{\"providerId\":\"fm-custom-0000000000000001\"}"
+  else
+    _warn "Headless config" "no seeded OmniRoute connection ($INF_SEED_ACCT) — the first mate needs a connection typed by hand (README: 'Seeing the UI')"
+    json_add "infinitary" "warn" "no seeded custom connection" "{\"expected\":\"fm-custom-0000000000000001\"}"
+  fi
+
+  # Diagnostics is off by the image's administrator policy, read from
+  # /etc/infinitary on every system (src/core/policy/readPolicy.ts).
+  if grep -q '"disableDiagnostics"[[:space:]]*:[[:space:]]*true' /etc/infinitary/managed-policy.json 2>/dev/null; then
+    _ok "Diagnostics" "off by managed policy (/etc/infinitary/managed-policy.json)"
+    json_add "infinitary" "ok" "diagnostics disabled by managed policy" "{\"policy\":\"/etc/infinitary/managed-policy.json\"}"
+  else
+    _warn "Diagnostics" "no /etc/infinitary/managed-policy.json turning Diagnostics off — the app may report usage to Infinitary Labs"
+    json_add "infinitary" "warn" "diagnostics policy absent" "{\"policy\":\"absent\"}"
   fi
 else
   echo "   (skipped)"
