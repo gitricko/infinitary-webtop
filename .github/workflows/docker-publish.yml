@@ -727,7 +727,31 @@ jobs:
         with:
           images: ghcr.io/${{ env.LOWERCASE_REPO }}
 
-      - name: Build and push
+      # Run 50660785350 attempt 1: the arm64 leg's `pnpm install` died with
+      # `qemu: uncaught target signal 4 (Illegal instruction)` (exit 132) under
+      # plain QEMU user-mode emulation - the job's own aarch64 self-check above
+      # had passed, and an immediate rerun of the SAME commit (attempt 2) built
+      # and pushed both legs clean. A per-pool QEMU hiccup, not a Dockerfile
+      # defect: the fix is to retry the build exactly once before failing the
+      # job, so one flaky emulator does not leave :latest stale and main red.
+      # The retry cannot mask a deterministic break - attempt 2 fails the same
+      # way and the job still fails.
+      - name: Build and push (attempt 1)
+        id: build1
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        with:
+          context: ./docker
+          file: ./docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ env.LOWERCASE_REPO }}:${{ env.IMAGE_TAG }}
+            ghcr.io/${{ env.LOWERCASE_REPO }}:${{ github.sha }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Build and push (attempt 2, after transient QEMU failure)
+        if: steps.build1.outcome == 'failure'
         uses: docker/build-push-action@v7
         with:
           context: ./docker
