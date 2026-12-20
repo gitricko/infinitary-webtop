@@ -194,7 +194,7 @@ No host ports are mapped for Tailscale; it runs on the internal overlay network.
 
 This image includes [OmniRoute](https://www.npmjs.com/package/omniroute) as the primary multi-provider LLM router with auto-failover, started on container boot by `docker/start-omniroute.sh`.
 It is served (dashboard + API) on port `20128`, exposed on the host.
-On first boot (fresh volume) a background subshell of the script waits for `/healthz` (bounded, non-fatal — never in the init script's foreground, so no later boot script is held up), disables the login requirement, and creates the `auto-fastest` combo (bounded retry); the database lives on the persistent volume at `/config/.omniroute/storage.sqlite`.
+On first boot (fresh volume) a background subshell of the script waits for `/healthz` (bounded, non-fatal — never in the init script's foreground, so no later boot script is held up), disables the login requirement, and creates the `auto-fastest` combo (bounded retry; it includes `openrouter/openrouter/free`, OpenRouter's free-model router); the database lives on the persistent volume at `/config/.omniroute/storage.sqlite`. On **every** boot the same backgrounded subshell then converges the router wiring: it appends `openrouter/openrouter/free` to the existing combo if missing (so upgraded volumes get it too) and runs `add-ninerouter-provider` to register the local 9Router as an OmniRoute provider whose free `oc/` models join the combo — all idempotent, all failures warnings, never boot failures. See [Router-provider helpers (built in)](#router-provider-helpers-built-in).
 A flock-guarded supervisor loop keeps `omniroute serve` alive across crashes and re-runs.
 If OmniRoute fails to start, the boot self-check reports it as a critical failure by probing `http://localhost:20128/healthz`, and CI fails the job.
 
@@ -269,6 +269,10 @@ make restore          # restores from backup/infinitary_config_backup.tar.gz
 ```
 
 **💡 Tip:** Always back up before making significant changes. Restore overwrites the existing volume data, so test in a separate environment first if you're unsure.
+
+## Router-provider helpers (built in)
+
+Two idempotent helpers ship in the image at `/usr/local/bin/` — on PATH for every user (`abc` included), so you can run them by name from any shell or over SSH (`docker exec -u abc <container> add-ninerouter-provider`). Both register an OpenAI-compatible provider in OmniRoute and append its models to OmniRoute's `auto-fastest` combo — find-or-create node, dummy-credential connection, activate, import models, append (never duplicate) — mirroring the OmniRoute "Add OpenAI Compatible" flow. **`add-ninerouter-provider`** registers the container's own 9Router (`http://127.0.0.1:7352/v1`) as the `ninerouter` provider and wires its free `oc/` models (the ones in `docker/9router-models.json`) into the combo; boot already runs it for you from `start-omniroute.sh`'s backgrounded subshell on every boot (bounded wait, degrades to warnings when a router is down — never a boot failure), so by hand it is only for re-wiring after a failure or a model sync. **`add-tailscale-provider`** is the generalized twin (adapted from the minions `minions-llm-proxy-ops` skill) for registering any tailnet peer's OpenAI-compatible endpoint: `add-tailscale-provider <tailscale-ip> [model-id]`, with `--dry-run` to print the plan. On every boot the automation also ensures OmniRoute's `auto-fastest` carries `openrouter/openrouter/free` (OpenRouter's free-model router); `self-check` reports both wiring states as warnings when they are missing.
 
 ## Dependency hygiene
 

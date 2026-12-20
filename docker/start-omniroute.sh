@@ -125,7 +125,10 @@ if [ "$INIT_OMNIROUTE" -eq "1" ]; then
     # of hanging (the supervisor restarts serve; re-run the script by hand).
     OMNI_COMBO_OK=0
     for ((combo_attempt=1; combo_attempt<=40; combo_attempt++)); do
-        if omniroute combo create auto-fastest --strategy auto --models '["oc/deepseek-v4-flash-free","oc/big-pickle","opencode-zen/deepseek-v4-flash-free","opencode-zen/hy3-free","opencode-zen/mimo-v2.5-free","opencode-zen/north-mini-code-free","opencode-zen/nemotron-3-ultra-free","opencode-zen/big-pickle"]' ; then
+        # openrouter/openrouter/free is the captain's ask: the OpenRouter
+        # free-model router, verified against the live server (it answers in
+        # GET /v1/models with exactly that provider/.../model id).
+        if omniroute combo create auto-fastest --strategy auto --models '["oc/deepseek-v4-flash-free","oc/big-pickle","opencode-zen/deepseek-v4-flash-free","opencode-zen/hy3-free","opencode-zen/mimo-v2.5-free","opencode-zen/north-mini-code-free","opencode-zen/nemotron-3-ultra-free","opencode-zen/big-pickle","openrouter/openrouter/free"]' ; then
             OMNI_COMBO_OK=1
             break
         fi
@@ -151,7 +154,79 @@ if [ "$INIT_OMNIROUTE" -eq "1" ]; then
 
     echo "[start-omniroute] OmniRoute initialization complete!"
 else
-    echo "[start-omniroute] OmniRoute is already initialized. Skipping..."
+    echo "[start-omniroute] OmniRoute is already initialized. Skipping fresh-init..."
+fi
+
+# ── Runs on EVERY boot, fresh volume or not (still backgrounded) ──────────
+# Existing volumes never re-enter the fresh-init block above, so the combo
+# additions there only reach NEW containers. This block makes the router
+# wiring converge on every boot instead:
+#   1. ensure OmniRoute's auto-fastest carries openrouter/openrouter/free
+#      (append via the combos API, never duplicate);
+#   2. register the local 9Router as a provider inside OmniRoute and append
+#      its auto-fastest models to OmniRoute's combo (add-ninerouter-provider).
+# Both need OmniRoute up but never fail boot: every step is idempotent and
+# every failure is a loud WARNING (the dev skill's environmental-degradation
+# rule - an upstream 429 or a router still booting costs a warning, not a
+# failed init script). The bounded wait below keeps the block from racing a
+# slow serve; after it, both steps are quick API calls.
+MAX_READY_ATTEMPTS=180
+OMNI_READY=0
+for ((ready_attempt=1; ready_attempt<=MAX_READY_ATTEMPTS; ready_attempt++)); do
+    if curl -s --max-time 3 -o /dev/null -w "%{http_code}" http://localhost:20128/healthz 2>/dev/null | grep -q "200"; then
+        OMNI_READY=1
+        break
+    fi
+    sleep 1
+done
+if [ "$OMNI_READY" -ne 1 ]; then
+    echo "[start-omniroute] WARNING: OmniRoute did not answer /healthz within ${MAX_READY_ATTEMPTS}s - skipping the combo ensure and the 9Router provider wiring (non-fatal; re-run add-ninerouter-provider by hand once serve is up)"
+else
+    echo "[start-omniroute] Ensuring openrouter/openrouter/free is in the auto-fastest combo..."
+    COMBOS_FILE="/tmp/omniroute-combos.json"
+    COMBOS_CODE="$(curl -s --max-time 10 -o "$COMBOS_FILE" -w '%{http_code}' http://localhost:20128/api/combos 2>/dev/null || echo 000)"
+    if [ "$COMBOS_CODE" != "200" ] || ! jq -e '.combos | type == "array"' "$COMBOS_FILE" >/dev/null 2>&1; then
+        echo "[start-omniroute] WARNING: /api/combos did not answer with a combo list (HTTP $COMBOS_CODE) - skipping the openrouter/free ensure (non-fatal)"
+    elif ! jq -e '[.combos[] | select(.name=="auto-fastest")] | length > 0' "$COMBOS_FILE" >/dev/null 2>&1; then
+        echo "[start-omniroute] WARNING: no auto-fastest combo found in /api/combos yet - skipping the openrouter/free ensure (non-fatal)"
+    elif jq -e '[.combos[] | select(.name=="auto-fastest") | (.models // [])[] | select(.model=="openrouter/openrouter/free")] | length > 0' "$COMBOS_FILE" >/dev/null 2>&1; then
+        echo "[start-omniroute] auto-fastest already includes openrouter/openrouter/free (no-op)"
+    else
+        # Append (never duplicate): send the whole combo back with the one
+        # extra model entry, the same PUT shape the minions helper uses.
+        AF_ID="$(jq -r '[.combos[] | select(.name=="auto-fastest")][0].id // empty' "$COMBOS_FILE" 2>/dev/null || true)"
+        PATCH_BODY="$(jq -c '[.combos[] | select(.name=="auto-fastest")][0] | {name, strategy, enabled: (.enabled // true), config: (.config // {}), models: ((.models // []) + [{"kind":"model","model":"openrouter/openrouter/free","providerId":"openrouter","weight":0}])}' "$COMBOS_FILE" 2>/dev/null || true)"
+        if [ -z "$AF_ID" ] || [ -z "$PATCH_BODY" ]; then
+            echo "[start-omniroute] WARNING: could not build the combo patch payload - skipping the openrouter/free ensure (non-fatal)"
+        else
+            AFF_CODE="$(curl -s --max-time 15 -o /tmp/omniroute-combo-patch.json -w '%{http_code}' -X PUT "http://localhost:20128/api/combos/${AF_ID}" -H 'Content-Type: application/json' -d "$PATCH_BODY" 2>/dev/null || echo 000)"
+            if [ "$AFF_CODE" = "200" ] || [ "$AFF_CODE" = "201" ]; then
+                echo "[start-omniroute] Appended openrouter/openrouter/free to the auto-fastest combo"
+            else
+                echo "[start-omniroute] WARNING: combo patch failed (HTTP $AFF_CODE) - openrouter/openrouter/free not in combo yet; re-run add-ninerouter-provider or patch by hand (non-fatal)"
+                cat /tmp/omniroute-combo-patch.json 2>/dev/null || true
+            fi
+        fi
+    fi
+
+    # Register the local 9Router as a provider inside OmniRoute and append
+    # its auto-fastest models to OmniRoute's combo. This is the right seam
+    # for a step that needs BOTH routers: it runs inside start-omniroute.sh's
+    # backgrounded subshell (so nothing in the init sequence waits on it) and
+    # it sits after OmniRoute's healthz here, while start-ninerouter.sh (n <
+    # o) has already launched 9Router and its own background subshell is
+    # configuring it - the helper's bounded --boot wait covers 9Router's
+    # readiness and degrades to a warning if it never answers.
+    if [ -x /usr/local/bin/add-ninerouter-provider ]; then
+        echo "[start-omniroute] Wiring 9Router into OmniRoute as a provider..."
+        if /usr/local/bin/add-ninerouter-provider --boot; then
+            echo "[start-omniroute] 9Router provider wiring complete"
+        else
+            echo "[start-omniroute] WARNING: 9Router provider wiring failed (non-fatal; re-run add-ninerouter-provider by hand once both routers are up)"
+        fi
+    else
+        echo "[start-omniroute] WARNING: /usr/local/bin/add-ninerouter-provider not found - skipping the 9Router provider wiring (non-fatal)"
+    fi
 fi
 
 ) &
