@@ -4,6 +4,11 @@
 
 SRC="/custom-cont-init.d/9Router.desktop"
 
+# INIT-ORDER AUDIT stamps (CI's wall-time gate, budget 15s): this script's
+# foreground work is the chowns and the nohup launch below; the readiness
+# wait, configuration and smoke test run in the background subshell.
+echo "[init-clock] start-ninerouter.sh $(date +%s)"
+
 # Sync desktop file for desktop icon
 # sync_desktop_file "$SRC" "/config/Desktop/9Router.desktop"
 
@@ -22,7 +27,18 @@ fi
 echo "[start-ninerouter] Starting 9Router..."
 nohup 9router --host 0.0.0.0 --log --port 7352 --no-browser --skip-update >> /tmp/9router.log 2>&1 &
 
-# Wait for 9Router to become ready (poll /api/health, up to 300s)
+# INIT-ORDER AUDIT (the hermes-webtop pattern): everything past the launch runs
+# in the BACKGROUND. The lsio init runs /custom-cont-init.d/start-*.sh in
+# filename order, and start-ohmyzsh/start-omniroute/start-sshd come after this
+# one alphabetically — a foreground health wait here (300 attempts) plus a
+# foreground smoke test that hits an upstream provider (429-prone under rate
+# limiting: the captain's boot log) held every later script for minutes.
+# What stays in the foreground above is the launch itself (instant). The
+# subshell's output goes to its own log AND is teed back to stdout, so the boot
+# log keeps the readiness/config/smoke lines CI and a post-mortem read.
+{
+# Wait for 9Router to become ready (poll /api/health, bounded; the bound is
+# generous because this no longer blocks any boot script)
 MAX_ATTEMPTS=300
 for ((attempt=1; attempt<=MAX_ATTEMPTS; attempt++)); do
     if curl -s --max-time 3 -o /dev/null http://localhost:7352/api/health; then
@@ -94,9 +110,12 @@ else
     echo "[start-ninerouter] WARNING: Failed to create combo: $CREATE_RESPONSE"
 fi
 
-# 5) smoke test via /v1/chat/completions - degrade to warning, not exit 1
+# 5) smoke test via /v1/chat/completions - degrade to warning, not exit 1.
+#    BOUNDED and non-fatal (init-order audit): the request hits an upstream
+#    provider, which rate-limits (the captain's boot log: a 429). A short
+#    connect+total timeout keeps this quick; any failure is a warning.
 echo "[start-ninerouter] Running smoke test via /v1/chat/completions..."
-SMOKE_RESPONSE=$(curl -fsS "$BASE_URL/v1/chat/completions" \
+SMOKE_RESPONSE=$(curl -fsS --connect-timeout 5 --max-time 45 "$BASE_URL/v1/chat/completions" \
     -H "Content-Type: application/json" \
     "${AUTH_ARGS[@]}" \
     -d '{"model":"auto-fastest","messages":[{"role":"user","content":"Reply with exactly: OK"}],"stream":false,"max_tokens":16}')
@@ -111,3 +130,7 @@ else
 fi
 
 echo "[start-ninerouter] 9Router configuration complete!"
+} 2>&1 | tee -a /tmp/9router-init.log &
+disown 2>/dev/null || true
+echo "[init-clock] start-ninerouter.sh $(date +%s)"
+echo "[start-ninerouter] readiness wait, configuration and smoke test run in the background (/tmp/9router-init.log)"

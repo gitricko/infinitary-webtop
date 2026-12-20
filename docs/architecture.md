@@ -75,11 +75,11 @@ VS Code in your browser, installed pinned (`CODE_SERVER_VERSION`) and started by
 
 ### 🚦 OmniRoute API/Dashboard — Port 20128
 
-The primary multi-provider LLM router with auto-failover. Installed pinned (`OMNIROUTE_VERSION`) from npm, launched by `docker/start-omniroute.sh` as a flock-guarded supervisor loop running `omniroute serve --no-open --log` (restarts with bounded backoff; single instance per container). On first boot (no `/config/.omniroute/storage.sqlite`) the script waits for `/healthz`, disables the login requirement, and creates the `auto-fastest` combo. Redis is disabled (`REDIS_URL=''`). The database lives on the persistent volume.
+The primary multi-provider LLM router with auto-failover. Installed pinned (`OMNIROUTE_VERSION`) from npm, launched by `docker/start-omniroute.sh` as a flock-guarded supervisor loop running `omniroute serve --no-open --log` (restarts with bounded backoff; single instance per container). On first boot (no `/config/.omniroute/storage.sqlite`) a background subshell waits for `/healthz` (bounded, non-fatal), disables the login requirement, and creates the `auto-fastest` combo (bounded retry) — none of it in the init script's foreground, so it never blocks the scripts that follow. Redis is disabled (`REDIS_URL=''`). The database lives on the persistent volume.
 
 ### 📊 9Router Proxy/Dashboard — Port 7352
 
-A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINEROUTER_VERSION`) from npm, started by `docker/start-ninerouter.sh`, which polls `/api/health`, logs in, disables `requireLogin`/`requireApiKey`, recreates the `auto-fastest` combo from `docker/9router-models.json` (free `oc/` models), and runs a one-shot chat smoke test. Global `wreq-js`/`playwright-core` packages ship alongside (temporary, marked "Remove this later" in the Dockerfile).
+A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINEROUTER_VERSION`) from npm, started by `docker/start-ninerouter.sh`; the `/api/health` poll, login, `requireLogin`/`requireApiKey` flip, `auto-fastest` combo recreation from `docker/9router-models.json` (free `oc/` models) and the one-shot chat smoke test (bounded, non-fatal — an upstream 429 is a warning) all run in a background subshell so they never block the boot sequence. Global `wreq-js`/`playwright-core` packages ship alongside (temporary, marked "Remove this later" in the Dockerfile).
 
 ### 🏠 Infinitary App — baked in from source, no fixed port
 
@@ -107,16 +107,16 @@ A named Docker volume (`infinitary-webtop-config`) mounted at `/config` that per
 
 ## Boot Sequence
 
-The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-alphabetical order (plus `common.sh` helpers). Only `start-*.sh` files and `common.sh` are copied into that directory; each start script backgrounds its service (`nohup ... &` or a flock-guarded supervisor loop) and the init runs them one after another without any single script blocking the rest for minutes:
+The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-alphabetical order (plus `common.sh` helpers). Only `start-*.sh` files and `common.sh` are copied into that directory; each start script backgrounds its service (`nohup ... &` or a flock-guarded supervisor loop) and the init runs them one after another without any single script blocking the rest for minutes. The rule, after the init-order audit: **an init script's foreground may only do instant work (chowns, file copies, launches) plus short bounded verification — every wait for a service belongs in a backgrounded subshell**, because a wait in script N delays every script alphabetically after N, and filename order can put a script ahead of the very service it waits for (start-infinitary.sh runs before start-omniroute.sh, so Infinitary can never wait-for-OmniRoute in the foreground). CI enforces this with a per-script wall-clock budget gate over `[init-clock]` epoch stamps each script prints (see the workflow's boot-log audit).
 
 1. `common.sh` — helper functions (`sync_desktop_file`, `ensure_ownership`)
 2. `start-codeserver.sh` — code-server on :8888 (backgrounded)
-3. `start-ninerouter.sh` — 9Router on :7352 (backgrounded) + combo + smoke test
+3. `start-ninerouter.sh` — 9Router on :7352 (backgrounded); readiness wait, combo and smoke test in a background subshell
 4. `start-ohmyzsh.sh` — oh-my-zsh install + PATH wiring (whole script backgrounded)
-5. `start-omniroute.sh` — OmniRoute flock supervisor + first-boot initialization
+5. `start-omniroute.sh` — OmniRoute flock supervisor; first-boot initialization (healthz wait, login flip, combo) in a background subshell
 6. `start-sshd.sh` — sshd on :22 (host :2222)
 7. `start-tailscale.sh` — Tailscale (login is manual)
-8. `start-infinitary.sh` — Infinitary app (source build at `/opt/infinitary`, `electron out/main/index.js run`, windowless, unpackaged) under a flock supervisor (backgrounded)
+8. `start-infinitary.sh` — Infinitary app (source build at `/opt/infinitary`, `electron out/main/index.js run`, windowless, unpackaged) under a flock supervisor (backgrounded); foreground does only the file-copy account-store install and the launch — the OmniRoute probe and the settings-row applier run in the background
 
 `self-check.sh` is copied to `/usr/local/bin/self-check`, NOT into `/custom-cont-init.d/`: it polls service ports for up to 600s and must only ever run post-boot (CI's boot gate), never as an init script holding up service starts. See [Boot validation](#-ci-boot-validation) below.
 

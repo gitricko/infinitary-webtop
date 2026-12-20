@@ -263,9 +263,12 @@ RUN chmod 0755 /usr/local/bin/seed-infinitary
 #      out. Nothing under /config may be created during the build.
 #
 # So start-infinitary.sh applies BOTH halves (account store + DB rows) on the
-# first boot, as abc, before launching. The rows are written through the app's
-# own runtime because better-sqlite3 is a Node-API addon compiled against
-# ELECTRON's ABI, which the image's system node cannot necessarily load.
+# first boot, as abc: the store in the script's foreground (file copies), the
+# rows from its backgrounded supervisor once the app has migrated the schema
+# (init-order audit: no init script waits in the foreground). The rows are
+# written through the app's own runtime because better-sqlite3 is a Node-API
+# addon compiled against ELECTRON's ABI, which the image's system node cannot
+# necessarily load.
 # INFINITARY_USER_DATA_DIR is deliberately NOT set: it is the e2e isolation
 # switch and moves the run to the dev flavor.
 

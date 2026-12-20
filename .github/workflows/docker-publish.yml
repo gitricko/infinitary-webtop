@@ -400,11 +400,20 @@ jobs:
           #    named volume, so build-time writes under it are shadowed on
           #    first run, and the build would own the folder as uid 911 while
           #    abc is uid 1000 (CI run 50542155885: EACCES crash loop).
+          #    Init-order audit: the store install now prints the seed script's
+          #    own "--no-accounts" line (the store-only foreground pass); the
+          #    rows are applied later by the background supervisor, whose
+          #    "settings rows applied" line goes to /tmp/infinitary.log, so
+          #    that half is asserted from the pulled app log below.
           if grep -q 'seed-infinitary-settings' "$BOOT_LOG"; then
             echo "OK: the seed ran during boot"
-            grep -E 'seed-infinitary-settings|connection \+ settings rows seeded|settings rows applied' "$BOOT_LOG" | head -8 || true
-            if grep -q 'WARNING: seeding failed' "$BOOT_LOG"; then
+            grep -E 'seed-infinitary-settings|connection store installed|settings rows applied' "$BOOT_LOG" | head -8 || true
+            if grep -q 'WARNING: connection-store install failed' "$BOOT_LOG"; then
               echo "FAIL: the seed reported a failure during boot"
+              exit 1
+            fi
+            if ! grep -q -- '--no-accounts: installed the account store' "$BOOT_LOG"; then
+              echo "FAIL: the boot-time seed did not report the account-store install - the store is what makes the container pre-configured"
               exit 1
             fi
           else
@@ -435,6 +444,101 @@ jobs:
             exit 1
           fi
           echo "OK: no terminal start refusal (rc=65) during boot"
+
+          # 4a-iii. INIT-ORDER / WALL-CLOCK gate (the captain's boot-log ask):
+          #     no init script may block the sequence behind a foreground wait.
+          #     The lsio init prints one line per script and its own lines
+          #     carry NO timestamps, so each audited start-*.sh brackets its
+          #     foreground work with a plain epoch stamp -
+          #     "[init-clock] <script> <epoch>" (date +%s on the container's
+          #     clock, so it reads the same on a real host and in CI) - and
+          #     this gate measures the span between a script's first and last
+          #     stamp inside its "executing"/"exited" window in the boot log.
+          #
+          #     Budgets (wall-clock, container-side):
+          #       start-codeserver.sh    10s  (nohup, returns instantly)
+          #       start-infinitary.sh    30s  (file-copy seed + supervisor launch)
+          #       start-ninerouter.sh    15s  (chowns + nohup; wait/config moved
+          #                                    to the background subshell)
+          #       start-ohmyzsh.sh       15s  (whole script backgrounded)
+          #       start-omniroute.sh     15s  (chowns + supervisor launch; the
+          #                                    healthz wait + combo create moved
+          #                                    to the background subshell)
+          #       start-sshd.sh         120s  (first boot: apt install of
+          #                                    openssh-server + 15s listen check)
+          #       start-tailscale.sh     15s  (daemon + sleep 2 + status check)
+          #     A future foreground wait on a service that starts later in the
+          #     filename order (the class of bug in the captain's host boot
+          #     log: 180s in start-infinitary + up to 180s in start-omniroute +
+          #     a 300s-bounded 9Router wait, all before sshd could start)
+          #     breaches its script's budget and fails here by name.
+          #     The TOTAL span across all scripts is asserted too, so the
+          #     aggregate cannot rot even if the per-script split is moved.
+          echo "=== Auditing custom-init wall time (no foreground waits) ==="
+          INIT_TIMINGS="$(grep -E '\[custom-init\]|\[ls.io-init\]' "$BOOT_LOG" || true)"
+
+          # Per-script budgets, measured from the [init-clock] epoch stamps the
+          # boot scripts print at the edges of their foreground work (every
+          # start-*.sh under audit stamps at least one; the stamp is plain
+          # `date +%s` on the container clock, so it works on any host, not
+          # just CI). A script whose stamps span more than its budget is
+          # blocking the sequence with a foreground wait - the regression this
+          # gate exists to catch. A script with NO stamps at all is a gap in
+          # the instrumentation and fails too: unmeasured is unbounded.
+          check_script_budget() {
+            local script="$1" budget="$2"
+            local exec_line exit_line
+            exec_line=$(grep -n "\[custom-init\] ${script}: executing" "$BOOT_LOG" | tail -1 | cut -d: -f1)
+            exit_line=$(grep -n "\[custom-init\] ${script}: exited" "$BOOT_LOG" | tail -1 | cut -d: -f1)
+            [ -n "$exec_line" ] && [ -n "$exit_line" ] || return 0
+            local firstStamp lastStamp
+            firstStamp=$(sed -n "${exec_line},${exit_line}p" "$BOOT_LOG" | grep -oE "\[init-clock\] ${script} [0-9]+" | head -1 | awk '{print $3}')
+            lastStamp=$(sed -n "${exec_line},${exit_line}p" "$BOOT_LOG" | grep -oE "\[init-clock\] ${script} [0-9]+" | tail -1 | awk '{print $3}')
+            if [ -z "$firstStamp" ] || [ -z "$lastStamp" ]; then
+              echo "FAIL: ${script} printed no [init-clock] stamps between its executing/exited lines - foreground wall time unmeasurable (add the stamp pair; unmeasured is unbounded)"
+              return 1
+            fi
+            local span=$((lastStamp - firstStamp))
+            if [ "$span" -gt "$budget" ]; then
+              echo "FAIL: ${script} spent ${span}s (> ${budget}s budget) in the init sequence - it is blocking the boot with a foreground wait; move the wait into the backgrounded half (hermes-webtop pattern, see the script's init-order-audit comments)"
+              return 1
+            fi
+            echo "OK: ${script} within its ${budget}s budget (${span}s observed)"
+            return 0
+          }
+          INIT_AUDIT_FAIL=0
+          check_script_budget start-codeserver.sh 10 || INIT_AUDIT_FAIL=1
+          check_script_budget start-infinitary.sh 30 || INIT_AUDIT_FAIL=1
+          check_script_budget start-ninerouter.sh 15 || INIT_AUDIT_FAIL=1
+          check_script_budget start-ohmyzsh.sh 15 || INIT_AUDIT_FAIL=1
+          check_script_budget start-omniroute.sh 15 || INIT_AUDIT_FAIL=1
+          check_script_budget start-sshd.sh 120 || INIT_AUDIT_FAIL=1
+          check_script_budget start-tailscale.sh 15 || INIT_AUDIT_FAIL=1
+
+          # Aggregate: the whole observed custom-init sequence (first stamp to
+          # last stamp across ALL scripts) must stay under one bound, so the
+          # sum of many small regressions still fails.
+          INIT_ALL_STAMPS=$(grep -oE '\[init-clock\] [a-z0-9.-]+\.sh [0-9]+' "$BOOT_LOG" | awk '{print $3}' | sort -n || true)
+          if [ -n "$INIT_ALL_STAMPS" ]; then
+            INIT_FIRST=$(printf '%s\n' "$INIT_ALL_STAMPS" | head -1)
+            INIT_LAST=$(printf '%s\n' "$INIT_ALL_STAMPS" | tail -1)
+            INIT_WALL=$((INIT_LAST - INIT_FIRST))
+            INIT_WALL_BOUND="${INIT_WALL_BOUND:-240}"
+            echo "custom-init aggregate wall time: ${INIT_WALL}s (bound: ${INIT_WALL_BOUND}s)"
+            if [ "$INIT_WALL" -gt "$INIT_WALL_BOUND" ]; then
+              echo "FAIL: the custom-init sequence took ${INIT_WALL}s (> ${INIT_WALL_BOUND}s) - a start-*.sh is holding the sequence"
+              INIT_AUDIT_FAIL=1
+            fi
+          else
+            echo "FAIL: no [init-clock] stamps in the boot log - the wall-time gate cannot measure anything"
+            INIT_AUDIT_FAIL=1
+          fi
+
+          printf '%s\n' "$INIT_TIMINGS" | head -24 || true
+          if [ "$INIT_AUDIT_FAIL" -eq 1 ]; then
+            exit 1
+          fi
+          echo "OK: custom-init wall-time gate passed - no init script blocked the boot sequence"
 
           # 4a-ii. The settings ROWS must actually be in the database. The
           #       green run 50548796385 proved the gap: the app was healthy and

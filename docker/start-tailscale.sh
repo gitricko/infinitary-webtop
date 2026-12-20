@@ -4,6 +4,10 @@
 # hint and keep going so the CI boot assertion on ports 3000/8888 still passes.
 
 echo "[start-tailscale] Starting tailscale..."
+# INIT-ORDER AUDIT stamps (CI's wall-time gate, budget 15s): the daemon is
+# backgrounded; the foreground is sleep 2 + one status check. Benign - left
+# as-is by the audit; the stamps make the bound measurable.
+echo "[init-clock] start-tailscale.sh $(date +%s)"
 
 # Start the daemon with userspace networking
 tailscaled --statedir /config/.tailscale > /dev/null 2>&1 &
@@ -18,3 +22,4 @@ if ! tailscale status --json 2>/dev/null | jq -e '.Self?.Ephemeral' >/dev/null 2
 else
     echo "[start-tailscale] Tailscale logged in."
 fi
+echo "[init-clock] start-tailscale.sh $(date +%s)"

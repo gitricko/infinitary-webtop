@@ -74,8 +74,11 @@
 # context_length) with an output limit OmniRoute does not publish (128000,
 # typed - assertCustomModelLimits requires 0 < output < context). Carrying a
 # proof across would ship a check made on another machine against numbers
-# that may not match, so the app makes its own check on first start. That is
-# why start-infinitary.sh waits for OmniRoute before launching.
+# that may not match, so the app makes its own check on first start. The
+# init-order audit moved that ordering off the boot path: start-infinitary.sh
+# no longer waits for OmniRoute in the foreground (filename order runs it
+# BEFORE start-omniroute.sh, so the wait could never succeed on a cold boot);
+# its backgrounded supervisor probes /healthz and records a marker instead.
 #
 # usage:
 #   seed-infinitary-settings.sh [--data-dir DIR] [--force] [--file F]
@@ -109,9 +112,12 @@
 # also create the data folder as the build-stage user (uid 911) while abc is
 # uid 1000, and the app then cannot write its own files (CI run 50542155885:
 # EACCES on display.auth, crash loop). start-infinitary.sh applies BOTH halves
-# on the first boot, as abc, before launching. The rows go through the app's own
-# runtime because better-sqlite3 is a Node-API addon the build stage compiled
-# against ELECTRON's ABI, which the image's system node cannot necessarily load.
+# on the first boot, as abc: the account store in the script's foreground (file
+# copies, --no-accounts) and the rows from its backgrounded supervisor once the
+# app has migrated the schema (init-order audit: no foreground wait may sit in
+# an init script). The rows go through the app's own runtime because
+# better-sqlite3 is a Node-API addon the build stage compiled against
+# ELECTRON's ABI, which the image's system node cannot necessarily load.
 #
 # exit codes: 0 seeded (or nothing to do), 1 error, 2 app is running.
 
@@ -239,7 +245,7 @@ JSON
 
 if [ "$ROWS" -eq 0 ]; then
   echo "seed-infinitary-settings: --no-accounts: installed the account store only (no DB rows)."
-  echo "seed-infinitary-settings: the rows are written on first boot, before the app launches" >&2
+  echo "seed-infinitary-settings: the rows are written on first boot, after the app's first open (the background row-applier applies them once the schema exists)" >&2
   echo "seed-infinitary-settings: (better-sqlite3 is built for Electron's ABI; the app's own runtime loads it)." >&2
 fi
 

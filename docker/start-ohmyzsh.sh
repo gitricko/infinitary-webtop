@@ -1,5 +1,10 @@
 #!/bin/bash
 
+# INIT-ORDER AUDIT stamps (CI's wall-time gate, budget 15s): the whole script
+# is already backgrounded as one subshell (the oh-my-zsh installer does network
+# work), so the stamps bracket only the launch itself.
+echo "[init-clock] start-ohmyzsh.sh $(date +%s)"
+
 (
     runuser -l abc -c 'sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" --unattended'
 
@@ -28,3 +33,4 @@
         echo "[start-ohmyzsh] Error: ~/.zshrc does not exist. Skipping configuration."
     fi
 ) &
+echo "[init-clock] start-ohmyzsh.sh $(date +%s)"
