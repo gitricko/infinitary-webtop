@@ -17,6 +17,16 @@ Each claim below carries its evidence (CI run id or file path); the docs here po
 - Work in an isolated worktree on a branch; never the primary checkout, and never commit on the default branch.
 - Validation is CI-only: the image is a ~70-minute source build (Electron + `pnpm build`), so never `make docker-build` locally to "quickly" test - push the branch and read the workflow.
   Exception: tiny throwaway probes in `dts` (see the `docker-test-shell` skill) when you only need a shell, not the image.
+- For changes the `build-test` job cannot fully prove - the Dockerfile, build stages,
+  arch-specific steps, anything multi-arch - prove them on a **branch + `:test` adhoc build**
+  BEFORE opening the merge-ready PR: push the branch, then
+  `workflow_dispatch` the publish workflow with `manual_push=yes`. That dispatch builds
+  BOTH arch legs and pushes a `:test`-tagged multi-arch manifest to GHCR without touching
+  `:latest` (the `push-to-ghcr` job's `IMAGE_TAG` branch), then check in the `:test` run
+  that both legs built and the manifest carries `linux/amd64` + `linux/arm64`
+  (`docker buildx imagetools inspect`, or the registry index). The arm64 updater fix
+  (PR #13, run 50289425694) and the QEMU-SIGILL retry (this PR) both validated this way;
+  let the PR's own CI confirm afterwards.
 - Never weaken the CI boot gates (boot-path audit, wall-time budgets, seed/rows assertions).
   They exist because of real incidents - the README's [CI boot validation (post-mortem)](../../../README.md#-ci-boot-validation-post-mortem) owns the story; deleting a gate re-opens the failure class it was written for.
 - PRs are direct and non-draft; merging needs the human's word - delete the branch only after a merge.
