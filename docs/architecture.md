@@ -2,6 +2,8 @@
 
 Infinitary-webtop is a self-contained Docker container that gives you a full Linux desktop with code-server and multi-provider LLM routing — all accessible from your browser. It's the runtime shell the Infinitary app is built into.
 
+> **🤖 Developing here?** Load the [webtop-development skill](../.agents/skills/webtop-development/SKILL.md) first — the development standard for this repo (boot model, validation ladder, pitfalls, definition of done).
+
 All URIs are explicitly configured without password protection. This is by design: the author expects the container to be run behind a reverse proxy (or GitHub auth via Codespaces) and/or use Tailscale for secure access.
 
 ## Architecture Diagram

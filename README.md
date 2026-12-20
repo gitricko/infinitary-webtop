@@ -2,6 +2,8 @@
 
 A browser-based Ubuntu MATE desktop (LinuxServer.io webtop base) with LLM routing built in — the runtime shell the Infinitary app is built into.
 
+> **🤖 AI agents: read this first.** Before changing anything in this repo or opening a PR, load the [developing-in-infinitary-webtop skill](.agents/skills/webtop-development/SKILL.md) — the non-negotiables, the boot model, the validation ladder, the known pitfalls with their CI evidence, and what "done" means here. It points into the other `.agents/skills/` (`ci-lint-check`, `ci-log-capture`, `dependency-version-check`, `docker-test-shell`) instead of duplicating them.
+
 <p align="center">
 <!-- versions-begin: managed by scripts/sync-badges.sh — do not edit between markers -->
   <a href="https://www.npmjs.com/package/omniroute">
