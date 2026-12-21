@@ -264,9 +264,12 @@ fi
 # --fix also keeps the source-build pin's commit sha honest: when the version
 # below moved, INFINITARY_SHA must be rewritten to the sha the (new) tag
 # points at, or the Dockerfile build stage refuses the mismatch.
-if [ -n "$INFINITARY_VERSION" ] && [ -n "$INFINITARY_SHA" ] \
-   && grep -q "INFINITARY_VERSION	" "$UPDATES_FILE"; then
-    NEW_TAG_SHA="$(git ls-remote --tags https://github.com/infinitary-labs/infinitary-apps.git "refs/tags/v${INFINITARY_VERSION}" 2>/dev/null | awk '{print $1}' | head -1)"
+# The sha must be resolved for the NEW version (from the updates table) -
+# resolving it for the current $INFINITARY_VERSION here rewrites the OLD
+# tag's sha and leaves version/sha split.
+if [ -n "$INFINITARY_SHA" ] && grep -q "^INFINITARY_VERSION	" "$UPDATES_FILE"; then
+    NEW_INF_VERSION="$(awk -F'	' '$1=="INFINITARY_VERSION" {print $3}' "$UPDATES_FILE" | head -1)"
+    NEW_TAG_SHA="$(git ls-remote --tags https://github.com/infinitary-labs/infinitary-apps.git "refs/tags/v${NEW_INF_VERSION}" 2>/dev/null | awk '{print $1}' | head -1)"
     if [[ "$NEW_TAG_SHA" =~ ^[0-9a-f]{40,64}$ ]]; then
         python3 - "$DOCKERFILE" "$NEW_TAG_SHA" <<'PY'
 import re, sys
@@ -278,9 +281,9 @@ if n != 1:
     sys.exit(1)
 open(path, "w").write(new)
 PY
-        echo "  INFINITARY_SHA: ${INFINITARY_SHA} -> ${NEW_TAG_SHA} (tag v${INFINITARY_VERSION})"
+        echo "  INFINITARY_SHA: ${INFINITARY_SHA} -> ${NEW_TAG_SHA} (tag v${NEW_INF_VERSION})"
     else
-        echo "  !! warning: could not resolve the sha of tag v${INFINITARY_VERSION} - INFINITARY_SHA left as is (the Docker build will refuse a mismatch)"
+        echo "  !! warning: could not resolve the sha of tag v${NEW_INF_VERSION} - INFINITARY_SHA left as is (the Docker build will refuse a mismatch)"
     fi
 fi
 

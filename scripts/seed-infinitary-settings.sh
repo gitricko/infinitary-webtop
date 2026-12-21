@@ -4,7 +4,7 @@
 # starts configured instead of walking the first-run gate.
 #
 # Why this exists: Infinitary keeps its settings in FOUR places, not one
-# (researched against the pinned tag, v0.8.19):
+# (researched against the pinned tag, v0.8.20):
 #
 #   1. <userData>/firstmate.db  - better-sqlite3, table settings(key,value),
 #      every value a JSON blob, zod-validated on read (src/core/storage/
@@ -31,7 +31,7 @@
 #   - The DB is only touched through the app's own Node + its bundled
 #     better-sqlite3, with journal_mode=WAL and foreign_keys=ON, exactly as
 #     src/core/storage/db.ts opens it. No sqlite3 CLI, no hand-written DDL:
-#     the app runs forward-only migrations on first open (68 of them at
+#     the app runs forward-only migrations on first open (178 of them at
 #     v0.8.19) and a table set that does not match its history is refused
 #     ("This version cannot open your saved work"). Seeding into a FRESH db
 #     (no firstmate.db yet) is safe: the app creates + migrates it on the
