@@ -79,7 +79,7 @@ if ! OMNI_GATE_ATTEMPTS="${OMNI_GATE_ATTEMPTS:-120}" OMNI_GATE_HEARTBEAT="${OMNI
     echo "  could not get a real completion through the auto-fastest combo."
     echo "  The most common cause is a fresh OmniRoute with no signed-in provider:"
     echo "  sign one in at ${OMNI_BASE} (the UI), then re-run: start-infinitary"
-    echo "  Diagnosis lines: /tmp/infinitary.log and /tmp/omniroute.log"
+    echo "  Diagnosis lines: /tmp/infinitary-gate.log (the gate's own), /tmp/infinitary.log, /tmp/omniroute.log"
     exit 1
 fi
 
@@ -100,4 +100,4 @@ else
 fi
 
 echo "[start-infinitary] Done. The supervisor gates on this same proof before the app serves;"
-echo "  watch /tmp/infinitary.log for the 'OmniRoute PROVEN' line and the launch line."
+echo "  watch /tmp/infinitary-gate.log for the 'OmniRoute PROVEN' line and /tmp/infinitary.log for the launch line."
