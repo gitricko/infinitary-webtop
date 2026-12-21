@@ -16,10 +16,10 @@ A browser-based Ubuntu MATE desktop (LinuxServer.io webtop base) with LLM routin
     <img src="https://img.shields.io/badge/Infinitary-0.8.20-blue?logo=github" alt="Infinitary version">
   </a>
   <a href="https://nodejs.org">
-    <img src="https://img.shields.io/badge/Node.js-26.15.0-brightgreen?logo=node.js" alt="Node.js version">
+    <img src="https://img.shields.io/badge/Node.js-26.15.1-brightgreen?logo=node.js" alt="Node.js version">
   </a>
   <a href="https://github.com/coder/code-server">
-    <img src="https://img.shields.io/badge/Code%20Server-4.150.0-blue?logo=code" alt="Code Server version">
+    <img src="https://img.shields.io/badge/Code%20Server-4.151.0-blue?logo=code" alt="Code Server version">
   </a>
 <!-- versions-end -->
 </p>
