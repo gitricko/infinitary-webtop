@@ -127,6 +127,43 @@ jobs:
           # answers HTTP 200 from inside the container. Asserting 200 (not just a
           # TCP connect) proves omniroute serve actually came up under its
           # supervisor, not just that the port is bound.
+          echo "=== Router-gate proof (before the healthz wait, so the bound is not burned mid-step) ==="
+          # The router gate runs BEFORE the app's first open, and on CI the
+          # only upstreams behind auto-fastest are free tiers that are
+          # frequently 429-cooled - the proof can legitimately take the whole
+          # default 900s. The run-marker wait below is bounded (600s), so the
+          # proof must complete (or the supervisor must refuse LOUDLY) inside
+          # THIS step instead: poll /tmp/infinitary.log up to ~15 minutes for
+          # the PROVEN line (or a refusal - which is a FAILURE here, this boot
+          # has a working router), then hand over to the normal checks.
+          echo "--- waiting for the router-gate verdict in /tmp/infinitary.log ---"
+          GATE_LOG=/tmp/ci-infinitary.log
+          GATE_VERDICT=""
+          for i in $(seq 1 90); do
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > "$GATE_LOG" 2>/dev/null || : > "$GATE_LOG"
+            if grep -q 'OmniRoute PROVEN:' "$GATE_LOG"; then
+              GATE_VERDICT="proven"
+              echo "router PROVEN after $((i * 10))s of this step"
+              break
+            fi
+            if grep -q 'ROUTER GATE FAILED' "$GATE_LOG"; then
+              GATE_VERDICT="refused"
+              break
+            fi
+            sleep 10
+          done
+          if [ "$GATE_VERDICT" = "refused" ]; then
+            echo "FAIL: the router gate REFUSED on a boot whose OmniRoute is stock - on CI the free upstreams are 429-cooled at worst, but /bin/true is not mounted here, so a refusal means the proof is broken, not the router"
+            cat "$GATE_LOG" || true
+            exit 1
+          fi
+          if [ "$GATE_VERDICT" != "proven" ]; then
+            echo "FAIL: the router gate produced no verdict (PROVEN or refusal) in 900s"
+            cat "$GATE_LOG" || true
+            docker exec "$CONTAINER_NAME" sh -c 'tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
+            exit 1
+          fi
+
           echo "=== Waiting for OmniRoute health (:20128/healthz) ==="
           for i in $(seq 1 60); do
             CODE20128=$(docker exec "$CONTAINER_NAME" curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:20128/healthz 2>/dev/null | tr -d '[:space:]')
@@ -771,11 +808,13 @@ jobs:
   # over /usr/local/bin/omniroute - OmniRoute's own supervisor crash-loops on
   # the no-op, so the auto-fastest combo can never complete a call: the
   # "router up but the connection is dead" boot the captain hit. The gate
-  # bound is shrunk with INF_OMNI_GATE_ATTEMPTS=20 + OMNI_GATE_HEARTBEAT=5
+  # bound is shrunk with INF_OMNI_GATE_ATTEMPTS=45 + OMNI_GATE_HEARTBEAT=10
   # (env flows through start-infinitary.sh's runuser -w whitelist) so the
-  # terminal stop lands seconds into the boot instead of after the 900s
-  # default, and the wait is visible in the log while it waits. Everything
-  # else about the boot is stock.
+  # terminal stop lands under a minute into the boot instead of after the
+  # 900s default, and the wait is visible in the log while it waits. The
+  # heartbeat must fire INSIDE the bound or the refusal carries no diagnosis
+  # (CI run 50830862035: a 20s bound with a 30s default heartbeat logged
+  # nothing). Everything else about the boot is stock.
   router-gate-negative:
     runs-on: ubuntu-latest
 
@@ -805,22 +844,25 @@ jobs:
           # the OmniRoute binary with an inert /bin/true at init time. The bind
           # mount is absolute (/bin/true exists on every runner), so OmniRoute's
           # own supervisor crash-loops on a no-op and the auto-fastest combo can
-          # never complete a call. The gate bound drops to 20 steps with a
-          # 5-step heartbeat (INF_OMNI_GATE_ATTEMPTS / OMNI_GATE_HEARTBEAT flow
+          # never complete a call. The gate bound drops to 45 steps with a
+          # 10-step heartbeat (INF_OMNI_GATE_ATTEMPTS / OMNI_GATE_HEARTBEAT flow
           # through start-infinitary.sh's runuser -w whitelist) so the terminal
-          # stop lands seconds into the boot instead of after the 900s default.
+          # stop lands under a minute into the boot instead of after the 900s
+          # default. The heartbeat is what makes the wait VISIBLE: a bound
+          # shorter than the heartbeat cadence logs nothing while the gate
+          # waits (CI run 50830862035).
           cat > /tmp/omniroute-broken.yml <<'YAML'
           services:
             infinitary-webtop:
               container_name: infinitary-webtop-neg
               environment:
-                # 20 steps: long enough for OmniRoute to answer /healthz on a
+                # 45 steps: long enough for OmniRoute to answer /healthz on a
                 # cold boot (the router itself is NOT broken here - only the
                 # proof target is), so the failure is the COMPLETION path:
                 # healthz 200, proof fails, terminal stop. The heartbeat knob
-                # makes the wait visible (every 5 steps) inside the bound.
-                - INF_OMNI_GATE_ATTEMPTS=20
-                - OMNI_GATE_HEARTBEAT=5
+                # makes the wait visible (every 10 steps) inside the bound.
+                - INF_OMNI_GATE_ATTEMPTS=45
+                - OMNI_GATE_HEARTBEAT=10
               volumes:
                 - /bin/true:/usr/local/bin/omniroute
           YAML
@@ -832,12 +874,12 @@ jobs:
               -f docker-compose.yml -f /tmp/omniroute-broken.yml \
               --env-file /dev/null up -d 2>&1 | tail -5
 
-          # The gate bound is 25s; give the whole refusal 240s (OmniRoute's own
-          # startup attempts + the supervisor's proof loop + the stop lines).
+          # The gate bound is 45 steps; give the whole refusal 300s (OmniRoute's
+          # own startup attempts + the supervisor's proof loop + the stop lines).
           echo "=== Waiting for the router-gate refusal ==="
           NEG_LOG=/tmp/neg-infinitary.log
           REFUSED=0
-          for i in $(seq 1 48); do
+          for i in $(seq 1 60); do
             # docker exec CAN fail while the container is still mid-init
             # (infinitary.sh's gate runs inside the lsio init sequence): keep
             # polling instead of letting a failed exec end the step.

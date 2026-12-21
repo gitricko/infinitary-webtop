@@ -203,7 +203,14 @@ fi
              OMNI_GATE_LOG="$INF_INIT_LOG" /usr/local/bin/omniroute-gate proof; then
             echo "[start-infinitary] ERROR: ROUTER GATE FAILED - OmniRoute could not be PROVEN within ${INF_OMNI_GATE_ATTEMPTS}s (bound via INF_OMNI_GATE_ATTEMPTS)." >> "$INF_INIT_LOG"
             echo "[start-infinitary] diagnosis (last gate line):" >> "$INF_INIT_LOG"
-            grep 'OmniRoute proof FAILED' "$INF_INIT_LOG" 2>/dev/null | tail -1 >> "$INF_INIT_LOG" || true
+            # The gate's own last word, whatever its tag prefix: prefer the
+            # explicit failure line, fall back to the newest proof-waiting line
+            # (a bound shorter than the heartbeat cadence never logs the former),
+            # then to any gate line at all. Never an empty diagnosis (CI runs
+            # 50824661481 / 50830862035 both refused with none recorded).
+            { grep 'OmniRoute proof FAILED' "$INF_INIT_LOG" 2>/dev/null | tail -1 \
+              || grep 'OmniRoute proof still waiting' "$INF_INIT_LOG" 2>/dev/null | tail -1 \
+              || grep 'OmniRoute' "$INF_INIT_LOG" 2>/dev/null | tail -1; } >> "$INF_INIT_LOG" || true
             echo "[start-infinitary] The app is NOT started: serving it against a router that cannot complete a request would leave the seeded connection (auto-fastest via http://localhost:20128/v1) broken. Stopping the supervisor - not restarting into this, and no app data was touched." >> "$INF_INIT_LOG"
             echo "[start-infinitary] Recovery: sign a provider into OmniRoute (http://localhost:20128), then run: start-infinitary" >> "$INF_INIT_LOG"
             echo "[start-infinitary] (the helper /usr/local/bin/start-infinitary re-proves the router and (re)launches this supervisor - no container restart needed)." >> "$INF_INIT_LOG"
