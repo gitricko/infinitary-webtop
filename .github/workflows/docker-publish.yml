@@ -569,6 +569,52 @@ jobs:
             exit 1
           fi
 
+          # 4a-iv. ROUTER-WIRING gate: the two provider helpers must ship on
+          #       abc's PATH, and the boot automation must have actually run -
+          #       the backgrounded section of start-omniroute.sh (which runs on
+          #       EVERY boot, not just fresh volumes) appends
+          #       openrouter/openrouter/free to OmniRoute's auto-fastest combo
+          #       and registers the local 9Router as an OmniRoute provider whose
+          #       models join that combo. The combo state is read from the RUNNER
+          #       against the live container API (the settings-row probe's own
+          #       pattern - no in-container content greps). Bounded wait: the
+          #       wiring lives in background subshells behind the routers'
+          #       health waits, so the assertion polls instead of racing them.
+          echo "=== Router-wiring gate: helpers on PATH + combo state via the live API ==="
+          if docker exec -u abc "$CONTAINER_NAME" sh -c 'command -v add-ninerouter-provider && command -v add-tailscale-provider'; then
+            echo "OK: the provider helpers are on abc's PATH (/usr/local/bin)"
+          else
+            echo "FAIL: add-ninerouter-provider / add-tailscale-provider are not on abc's PATH"
+            exit 1
+          fi
+          # The 9Router wiring is ONE entry, `ninerouter/auto-fastest`: 9Router's
+          # OpenAI-compatible API routes that id through its own combo (verified
+          # live against :7352), so OmniRoute fans out to one target and 9Router
+          # picks the member model itself.
+          WIRING_OK=0
+          for i in $(seq 1 30); do
+            COMBOS_JSON="$(docker exec "$CONTAINER_NAME" curl -s --max-time 5 http://localhost:20128/api/combos 2>/dev/null || true)"
+            HAS_OPENROUTER_FREE=0; HAS_NINEROUTER_COMBO=0
+            if [ -n "$COMBOS_JSON" ]; then
+              HAS_OPENROUTER_FREE="$(printf '%s' "$COMBOS_JSON" | jq -r '[.combos[]? | select(.name=="auto-fastest") | (.models // [])[] | select(.model=="openrouter/openrouter/free")] | length' 2>/dev/null || echo 0)"
+              HAS_NINEROUTER_COMBO="$(printf '%s' "$COMBOS_JSON" | jq -r '[.combos[]? | select(.name=="auto-fastest") | (.models // [])[] | select(.model=="ninerouter/auto-fastest")] | length' 2>/dev/null || echo 0)"
+            fi
+            echo "combo probe $i/30: openrouter/openrouter/free entries=${HAS_OPENROUTER_FREE:-0}, ninerouter/auto-fastest entries=${HAS_NINEROUTER_COMBO:-0}"
+            if [ "${HAS_OPENROUTER_FREE:-0}" -ge 1 ] 2>/dev/null && [ "${HAS_NINEROUTER_COMBO:-0}" -ge 1 ] 2>/dev/null; then
+              WIRING_OK=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$WIRING_OK" -eq 1 ]; then
+            echo "OK: auto-fastest carries openrouter/openrouter/free AND ninerouter/auto-fastest - the boot wiring ran"
+          else
+            echo "FAIL: the auto-fastest combo never converged (openrouter/free=${HAS_OPENROUTER_FREE:-0}, ninerouter/auto-fastest=${HAS_NINEROUTER_COMBO:-0})"
+            docker exec "$CONTAINER_NAME" sh -c 'tail -40 /tmp/omniroute.log 2>/dev/null; tail -20 /tmp/omniroute-supervisor.log 2>/dev/null' || true
+            docker logs "$CONTAINER_NAME" 2>&1 | grep -E 'start-omniroute|add-ninerouter' | tail -30 || true
+            exit 1
+          fi
+
           # 4b. The seed must have actually reached the data folder. The
           #     account store lives under /config, which is a named volume, so
           #     this asserts the files are there AND owned by abc - the exact

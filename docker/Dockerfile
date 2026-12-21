@@ -190,6 +190,24 @@ COPY --chown=abc:abc *.json /custom-cont-init.d
 COPY --chown=abc:abc self-check.sh /usr/local/bin/self-check
 RUN chmod 0755 /usr/local/bin/self-check
 
+# Operator helpers, same home as self-check: /usr/local/bin is on PATH for
+# EVERY user (abc included), so a human or an agent inside the container can
+# run them by name. Both register an OpenAI-compatible provider in OmniRoute
+# and append its model(s) to the auto-fastest combo, idempotently:
+#   add-ninerouter-provider  - the local 9Router as a provider (also called
+#                              at boot by start-omniroute.sh's backgrounded
+#                              subshell; boot-safe, degrades to warnings)
+#   add-tailscale-provider   - a tailnet peer's OpenAI-compatible endpoint
+# Never copy these into /custom-cont-init.d: only start-*.sh + common.sh +
+# *.json belong there (the self-check incident class the boot-path invariant
+# guards against).
+COPY --chown=abc:abc add-ninerouter-provider.sh /usr/local/bin/add-ninerouter-provider
+COPY --chown=abc:abc add-tailscale-provider.sh /usr/local/bin/add-tailscale-provider
+RUN chmod 0755 /usr/local/bin/add-ninerouter-provider /usr/local/bin/add-tailscale-provider \
+    && test -x /usr/local/bin/add-ninerouter-provider \
+    && test -x /usr/local/bin/add-tailscale-provider \
+    || { echo "provider helper scripts missing or not executable" >&2; exit 1; }
+
 # ── Infinitary headless configuration (issue #11, follow-on) ──────────────
 # The image seeds Infinitary's OmniRoute connection as DATA, so a fresh
 # container starts configured instead of asking a person to type an address.

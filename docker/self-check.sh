@@ -451,6 +451,34 @@ if ! should_skip "models"; then
     json_add "models" "warn" "OmniRoute: no models returned (may still be booting)" "{\"router\":\"omniroute\",\"count\":0}"
   fi
 
+  # Router wiring (WARNING only, same reasoning): start-omniroute.sh's
+  # backgrounded subshell ensures OmniRoute's auto-fastest carries
+  # openrouter/openrouter/free and registers the local 9Router as a provider
+  # whose `auto-fastest` COMBO joins that combo as the single entry
+  # ninerouter/auto-fastest (9Router routes that id through its own combo).
+  # A fresh boot can still be inside those bounded waits when self-check
+  # runs, so an absent entry is a warning, never a critical failure.
+  combos_json=$(curl -s --max-time 5 "http://localhost:20128/api/combos" 2>/dev/null || echo '{}')
+  if ! echo "$combos_json" | jq -e '.combos | type == "array"' >/dev/null 2>&1; then
+    _warn "Router wiring" "could not read /api/combos (OmniRoute may still be starting)"
+    json_add "models" "warn" "Router wiring: /api/combos unreadable" "{\"router\":\"omniroute\",\"combos\":\"unreadable\"}"
+  else
+    if echo "$combos_json" | jq -e '[.combos[] | select(.name=="auto-fastest") | (.models // [])[] | select(.model=="openrouter/openrouter/free")] | length > 0' >/dev/null 2>&1; then
+      _ok "Router wiring" "auto-fastest includes openrouter/openrouter/free"
+      json_add "models" "ok" "auto-fastest includes openrouter/openrouter/free" "{\"router\":\"omniroute\",\"combo\":\"auto-fastest\",\"model\":\"openrouter/openrouter/free\"}"
+    else
+      _warn "Router wiring" "auto-fastest lacks openrouter/openrouter/free (boot wiring may still be running; re-run add-ninerouter-provider)"
+      json_add "models" "warn" "auto-fastest lacks openrouter/openrouter/free" "{\"router\":\"omniroute\",\"combo\":\"auto-fastest\",\"model\":\"openrouter/openrouter/free\"}"
+    fi
+    if echo "$combos_json" | jq -e '[.combos[] | select(.name=="auto-fastest") | (.models // [])[] | select(.model=="ninerouter/auto-fastest")] | length > 0' >/dev/null 2>&1; then
+      _ok "Router wiring" "9Router registered: ninerouter/auto-fastest in auto-fastest"
+      json_add "models" "ok" "9Router in auto-fastest" "{\"router\":\"omniroute\",\"combo\":\"auto-fastest\",\"model\":\"ninerouter/auto-fastest\"}"
+    else
+      _warn "Router wiring" "no ninerouter/auto-fastest entry in auto-fastest (boot wiring may still be running; re-run add-ninerouter-provider)"
+      json_add "models" "warn" "no ninerouter/auto-fastest entry in auto-fastest" "{\"router\":\"omniroute\",\"combo\":\"auto-fastest\",\"model\":\"ninerouter/auto-fastest\"}"
+    fi
+  fi
+
   # 9Router
   models_json=$(curl -s --max-time 5 "http://localhost:7352/v1/models" 2>/dev/null || echo '{}')
   model_count=$(echo "$models_json" | jq -r '.data | length' 2>/dev/null || echo "0")
