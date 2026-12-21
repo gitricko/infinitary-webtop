@@ -73,9 +73,20 @@ OMNI_TAG="${OMNI_GATE_TAG:-[start-infinitary]}"
 # in /tmp like the other boot hints: it records a state, never user data.
 OMNI_MARKER="${OMNI_GATE_MARKER:-/tmp/infinitary-omni-route-up}"
 
+# The target must be WRITABLE-OR-CREATABLE: `[ -w ]` is false for a file
+# that does not exist yet, which silently sent every gate line to
+# /dev/null (the empty /tmp/infinitary.log on rounds 2-3 - the log the
+# supervisor pointed the gate at never existed when the gate checked).
+# Create it (or fall back to the supervisor log, then /dev/null) instead.
+if [ ! -f "$OMNI_LOG" ]; then
+    : >> "$OMNI_LOG" 2>/dev/null || true
+fi
 [ -w "$OMNI_LOG" ] || OMNI_LOG=/dev/null
 
-log() { printf '%s %s\n' "$OMNI_TAG" "$*" >> "$OMNI_LOG"; }
+# Every gate line carries its own ISO timestamp: the gate's log and the
+# app log are separate files, so CI compares the PROOF line's timestamp
+# against the launch line's to assert proof-before-launch.
+log() { printf '%s %s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$OMNI_TAG" "$*" >> "$OMNI_LOG"; }
 
 # One proof attempt. Sets the globals below; returns 0 only on a PROVEN
 # router:

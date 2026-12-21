@@ -71,7 +71,9 @@ if ! "$GATE" probe_only; then
 fi
 
 echo "[start-infinitary] OmniRoute is up. Proving the auto-fastest combo can complete a real request (bounded)..."
-if ! OMNI_GATE_ATTEMPTS="${OMNI_GATE_ATTEMPTS:-120}" OMNI_GATE_TAG="[start-infinitary-manual]" "$GATE" proof; then
+# Heartbeat 10s: with a 120s bound the operator still sees the gate's
+# "still waiting" lines (the wait is never silent) but is not spammed.
+if ! OMNI_GATE_ATTEMPTS="${OMNI_GATE_ATTEMPTS:-120}" OMNI_GATE_HEARTBEAT="${OMNI_GATE_HEARTBEAT:-10}" OMNI_GATE_TAG="[start-infinitary-manual]" "$GATE" proof; then
     echo
     echo "ERROR: OmniRoute is listening but the proof FAILED - the seeded connection"
     echo "  could not get a real completion through the auto-fastest combo."

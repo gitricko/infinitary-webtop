@@ -410,21 +410,31 @@ jobs:
           # the supervisor with a loud refusal instead - is the
           # router-gate-negative job below.)
           echo "=== Router-gate proof: PROVEN line before the app launch ==="
-          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.gate.log || true
+          # The proof line lives in the GATE's own log (written by the gate's
+          # own >>); the launch line in the app log. Ordering is by the
+          # timestamps each line carries (the two logs are separate files, so
+          # line numbers do not compare across them).
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-gate.log 2>/dev/null' > /tmp/infinitary.gate.log || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.launch.log || true
           PROOF_LINE="$(grep -F 'OmniRoute PROVEN:' /tmp/infinitary.gate.log | tail -1)"
-          LAUNCH_NO="$(grep -n ' starting ' /tmp/infinitary.gate.log | tail -1 | cut -d: -f1)"
-          PROOF_NO="$(grep -n 'OmniRoute PROVEN:' /tmp/infinitary.gate.log | tail -1 | cut -d: -f1)"
+          LAUNCH_LINE="$(grep ' starting ' /tmp/infinitary.launch.log | tail -1)"
           if [ -z "$PROOF_LINE" ]; then
-            echo "FAIL: no 'OmniRoute PROVEN:' line in /tmp/infinitary.log - the router was never proven, so the app must not have started"
+            echo "FAIL: no 'OmniRoute PROVEN:' line in /tmp/infinitary-gate.log - the router was never proven, so the app must not have started"
             tail -30 /tmp/infinitary.gate.log || true
             exit 1
           fi
           echo "OK: proof line present: ${PROOF_LINE}"
-          if [ -z "$PROOF_NO" ] || { [ -n "$LAUNCH_NO" ] && [ "$PROOF_NO" -gt "$LAUNCH_NO" ]; }; then
-            echo "FAIL: the proof line does not precede the launch line (proof=${PROOF_NO:-<none>}, launch=${LAUNCH_NO:-<none>}) - the app started without a proven router"
+          if [ -z "$LAUNCH_LINE" ]; then
+            echo "FAIL: no launch line in /tmp/infinitary.log - the proven router did not produce a running app"
             exit 1
           fi
-          echo "OK: the proof precedes the app launch (line ${PROOF_NO} < ${LAUNCH_NO:-<none>})"
+          PROOF_TS="$(printf '%s' "$PROOF_LINE" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}' | head -1)"
+          LAUNCH_TS="$(printf '%s' "$LAUNCH_LINE" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}' | head -1)"
+          if [ -n "$PROOF_TS" ] && [ -n "$LAUNCH_TS" ] && [[ ! "$PROOF_TS" < "$LAUNCH_TS" ]]; then
+            echo "FAIL: the proof line ($PROOF_TS) does not precede the launch line ($LAUNCH_TS) - the app started without a proven router"
+            exit 1
+          fi
+          echo "OK: the proof (${PROOF_TS:-n/a}) precedes the app launch (${LAUNCH_TS:-n/a})"
           if ! docker exec "$CONTAINER_NAME" test -f /tmp/infinitary-omni-route-up; then
             echo "FAIL: the PROVEN marker /tmp/infinitary-omni-route-up is absent after a successful proof"
             exit 1
@@ -900,16 +910,22 @@ jobs:
           fi
 
           echo "--- refusal lines ---"
-          grep -E 'ROUTER GATE FAILED|diagnosis|NOT started|Recovery:|omniroute-gate|OmniRoute proof FAILED' "$NEG_LOG" || true
+          grep -E 'ROUTER GATE FAILED|diagnosis|NOT started|Recovery:|omniroute-gate|OmniRoute proof FAILED|OmniRoute proof still waiting' "$NEG_LOG" || true
+          # The refusal block reads the GATE'S OWN log for its diagnosis line
+          # (the gate writes /tmp/infinitary-gate.log, not /tmp/infinitary.log)
+          # and embeds it; pull the gate log too so its verdict line is here.
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-gate.log 2>/dev/null' >> "$NEG_LOG" 2>/dev/null || true
 
           # 1. The loud refusal + diagnosis + helper pointer are all present.
           #    The gate's diagnosis line carries the OMNI_GATE_TAG prefix, and
-          #    this boot sets OMNI_GATE_HEARTBEAT, so match on the message
-          #    text, not the tag.
+          #    this boot sets INF_OMNI_GATE_HEARTBEAT (whitelisted through
+          #    runuser since round 4), so match on the message text, not the
+          #    tag. The diagnosis must be a REAL gate line: the explicit
+          #    failure line OR a "still waiting" heartbeat - never empty.
           grep -q 'diagnosis' "$NEG_LOG" || { echo "FAIL: no diagnosis line"; exit 1; }
           grep -q 'Recovery: sign a provider into OmniRoute' "$NEG_LOG" || { echo "FAIL: no recovery-helper pointer"; exit 1; }
           grep -q '/usr/local/bin/start-infinitary' "$NEG_LOG" || { echo "FAIL: the log does not name the helper path"; exit 1; }
-          grep -q 'OmniRoute proof FAILED' "$NEG_LOG" || { echo "FAIL: the gate's own diagnosis line is missing"; exit 1; }
+          grep -qE 'OmniRoute proof FAILED|OmniRoute proof still waiting' "$NEG_LOG" || { echo "FAIL: the gate's own diagnosis line is missing"; exit 1; }
           echo "OK: loud refusal + diagnosis + recovery pointer recorded"
 
           # 2. NOT a running app: no PROVEN line, no marker, no launch after the

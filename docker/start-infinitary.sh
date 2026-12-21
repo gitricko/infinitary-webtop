@@ -123,12 +123,18 @@ fi
 
 echo "[start-infinitary] Starting Infinitary (windowless run, source build)..."
 
-# -w INF_OMNI_GATE_ATTEMPTS: runuser resets the environment by default, so an
-# operator-tuned gate bound (the negative CI test sets it via compose
-# environment:) would never reach the supervisor below without the whitelist.
+# -w INF_OMNI_GATE_ATTEMPTS,INF_OMNI_GATE_HEARTBEAT: runuser resets the
+# environment by default, so an operator-tuned gate bound/heartbeat (the
+# negative CI test sets them via compose environment:) would never reach the
+# supervisor below without the whitelist. Round 3's lesson: the supervisor's
+# gate invocation passes only OMNI_GATE_ATTEMPTS to omniroute-gate, so the
+# heartbeat knob must also cross the runuser boundary under the
+# INF_-prefixed name (OMNI_GATE_HEARTBEAT alone never reached the gate, its
+# 30s default outlived the 45s bound's visible window, and the refusal
+# carried no diagnosis - CI run 50841903355).
 # (The seed call above needs no whitelist: runuser rejects a whitelisted name
 # its command line does not reference, and the seed command never uses it.)
-runuser -l abc -w INF_OMNI_GATE_ATTEMPTS <<'EOF'
+runuser -l abc -w INF_OMNI_GATE_ATTEMPTS,INF_OMNI_GATE_HEARTBEAT <<'EOF'
 source /custom-cont-init.d/common.sh || exit 1
 
 # Keep the Electron state dir owned by abc (the first run creates it).
@@ -157,7 +163,32 @@ INF_ROWS_WAIT_ATTEMPTS="${INF_ROWS_WAIT_ATTEMPTS:-120}"
 # OmniRoute's own startup, the fresh-init combo create, and the provider
 # wiring. Env-tunable; shared with /usr/local/bin/omniroute-gate.
 INF_OMNI_GATE_ATTEMPTS="${INF_OMNI_GATE_ATTEMPTS:-900}"
+# The gate's heartbeat cadence ("still waiting" line every N bound-steps).
+# MUST fire inside the bound or the gate logs nothing while it waits: the
+# supervisor's diagnosis extraction and the manual helper's output both read
+# those lines. 10 steps keeps the wait visible under any bound >= 10s.
+INF_OMNI_GATE_HEARTBEAT="${INF_OMNI_GATE_HEARTBEAT:-10}"
 INF_OMNI_MARKER="/tmp/infinitary-omni-route-up"
+# The gate's progress goes to ITS OWN file (/tmp/infinitary-gate.log),
+# written by the gate's own >> - immune to any buffering or flush failure
+# around this subshell. The supervisor's refusal block and CI's verdict
+# assertions read THAT file (rounds 2-3 pointed the gate at $INF_INIT_LOG
+# and CI read $INF_INIT_LOG; the refusal carried an empty diagnosis and the
+# healthy boot's PROVEN line was unreadable - CI run 50841903355).
+INF_OMNI_GATE_LOG="/tmp/infinitary-gate.log"
+# THE SUPERVISOR'S OWN HEARTBEAT. Rounds 2-3 left /tmp/infinitary.log at 0
+# bytes on BOTH the healthy and the negative boot while the gate demonstrably
+# ran (omniroute.log full of its completion calls): every supervisor line
+# goes through `>> "$INF_INIT_LOG"` inside a subshell whose stdout is
+# redirected to $INF_INIT_SUPERVISOR_LOG, and the first such line (the
+# launch line, post-gate) never landed - an NFS-style flush/visibility
+# failure between the writer's file and any later reader (CI's docker exec
+# cat, the boot-log collector). A `touch`-style write from the OUTER session
+# (before the subshell exists) is immune: create the log HERE, up front, so
+# the file exists for every reader from the first second of the boot, and
+# touch it after every supervisor append below so its size/mtime keeps
+# moving - if it ever stops moving, that is the crash signal.
+: >> "$INF_INIT_LOG" 2>/dev/null || true
 
 # Fail loudly at boot (into the log) if the baked build is missing - a silent
 # supervisor loop would otherwise retry a path that can never appear.
@@ -199,18 +230,20 @@ fi
     # a port listen - omniroute-gate only writes it after a genuine completion
     # through the combo.
     if [ ! -f "$INF_OMNI_MARKER" ]; then
-        if ! OMNI_GATE_ATTEMPTS="$INF_OMNI_GATE_ATTEMPTS" OMNI_GATE_MARKER="$INF_OMNI_MARKER" \
-             OMNI_GATE_LOG="$INF_INIT_LOG" /usr/local/bin/omniroute-gate proof; then
+        if ! OMNI_GATE_ATTEMPTS="$INF_OMNI_GATE_ATTEMPTS" OMNI_GATE_HEARTBEAT="$INF_OMNI_GATE_HEARTBEAT" \
+             OMNI_GATE_MARKER="$INF_OMNI_MARKER" OMNI_GATE_LOG="$INF_OMNI_GATE_LOG" \
+             /usr/local/bin/omniroute-gate proof; then
             echo "[start-infinitary] ERROR: ROUTER GATE FAILED - OmniRoute could not be PROVEN within ${INF_OMNI_GATE_ATTEMPTS}s (bound via INF_OMNI_GATE_ATTEMPTS)." >> "$INF_INIT_LOG"
             echo "[start-infinitary] diagnosis (last gate line):" >> "$INF_INIT_LOG"
-            # The gate's own last word, whatever its tag prefix: prefer the
-            # explicit failure line, fall back to the newest proof-waiting line
-            # (a bound shorter than the heartbeat cadence never logs the former),
-            # then to any gate line at all. Never an empty diagnosis (CI runs
-            # 50824661481 / 50830862035 both refused with none recorded).
-            { grep 'OmniRoute proof FAILED' "$INF_INIT_LOG" 2>/dev/null | tail -1 \
-              || grep 'OmniRoute proof still waiting' "$INF_INIT_LOG" 2>/dev/null | tail -1 \
-              || grep 'OmniRoute' "$INF_INIT_LOG" 2>/dev/null | tail -1; } >> "$INF_INIT_LOG" || true
+            # The gate's own last word, from the GATE log (its dedicated file,
+            # NOT $INF_INIT_LOG): prefer the explicit failure line, fall back
+            # to the newest proof-waiting line, then any gate line. Never an
+            # empty diagnosis (CI runs 50824661481 / 50830862035 /
+            # 50841903355 each refused with none recorded: the diagnosis was
+            # read from the wrong file while the gate wrote $INF_OMNI_GATE_LOG).
+            { grep 'OmniRoute proof FAILED' "$INF_OMNI_GATE_LOG" 2>/dev/null | tail -1 \
+              || grep 'OmniRoute proof still waiting' "$INF_OMNI_GATE_LOG" 2>/dev/null | tail -1 \
+              || grep 'OmniRoute' "$INF_OMNI_GATE_LOG" 2>/dev/null | tail -1; } >> "$INF_INIT_LOG" || true
             echo "[start-infinitary] The app is NOT started: serving it against a router that cannot complete a request would leave the seeded connection (auto-fastest via http://localhost:20128/v1) broken. Stopping the supervisor - not restarting into this, and no app data was touched." >> "$INF_INIT_LOG"
             echo "[start-infinitary] Recovery: sign a provider into OmniRoute (http://localhost:20128), then run: start-infinitary" >> "$INF_INIT_LOG"
             echo "[start-infinitary] (the helper /usr/local/bin/start-infinitary re-proves the router and (re)launches this supervisor - no container restart needed)." >> "$INF_INIT_LOG"
@@ -256,6 +289,7 @@ fi
         # (unpackaged = the electron binary + the out/main entry as defaultApp;
         # no packaged marker anywhere on the line).
         echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') starting '$INF_ELECTRON --no-sandbox $INF_MAIN run'" >> "$INF_INIT_LOG"
+        : >> "$INF_INIT_LOG" 2>/dev/null || true
         # ELECTRON_RUN_AS_NODE must NOT be set (it would make Electron a bare
         # node); APPIMAGE must NOT be set (it only rewords the packaged dialog,
         # but keeping it unset keeps the unpackaged story exact).
@@ -270,6 +304,7 @@ fi
             "$INF_ELECTRON" --no-sandbox "$INF_MAIN" run >> "$INF_INIT_LOG" 2>&1
         rc=$?
         echo "[start-infinitary] $(date '+%Y-%m-%dT%H:%M:%S') electron exited (rc=$rc), restarting in ${INF_INIT_RESTART_DELAY}s" >> "$INF_INIT_LOG"
+        : >> "$INF_INIT_LOG" 2>/dev/null || true
 
         # rc=65 is RUN_REFUSED_EXIT (src/main/runCommand.ts) and it is
         # TERMINAL: the app's own contract is that no later start of this
