@@ -107,8 +107,12 @@ jobs:
           # in 5s, app starts unseeded, diagnosis logged) regardless of the
           # free-tier pool's state; the seeded path is asserted via the
           # seed-infinitary-data helper below instead.
-          export INF_SEED_GATE_ATTEMPTS=5
-          NO_LOGS=1 DOCKER_URI=infinitary-webtop:test make start
+          # Passed EXPLICITLY through make + docker compose: `make start` runs
+          # docker compose as a subcommand, and run 50906590516 proved the
+          # container never sees a shell-exported var (the boot log read
+          # "bound 300s" - the compose default - because compose interpolates
+          # ${INF_SEED_GATE_ATTEMPTS} into the container env at project load).
+          NO_LOGS=1 DOCKER_URI=infinitary-webtop:test INF_SEED_GATE_ATTEMPTS=5 make start
 
           # Wait for the webtop GUI and code-server to serve, then assert HTTP 200
           # on both (a 404/500 fails; a dead code-server fails the 8888 check).
