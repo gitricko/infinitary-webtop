@@ -16,9 +16,20 @@
 #                auth rejection / invalid-model error. A free-tier model
 #                429ing INSIDE the combo's fallback is fine (OmniRoute
 #                tries the next model); the combo as a whole must yield a
-#                genuine completion from at least one model. Exit 0 = the
-#                router can actually serve the seeded connection; exit 1 =
-#                it cannot, with the diagnosis on stdout.
+#                genuine completion from at least one model.
+#
+#                VERDICTS (the captain's ask: the app must not run unless
+#                the router can ACTUALLY complete a call - a 429 wall is
+#                not "up" either, the seeded connection is dead either
+#                way until a provider is signed in or quota recovers):
+#                  PROVEN      - a real completion came back. exit 0.
+#                  FAILED      - healthz never answered, or the completion
+#                                came back as a 429 (rate limit), an auth
+#                                failure, an invalid-model error, or a
+#                                malformed 200. The connection would be
+#                                dead, so exit 1 with the diagnosis on
+#                                stdout. The app does NOT run (the
+#                                supervisor's terminal stop).
 #
 # WHY A GATE AT ALL: the seeded connection in Infinitary points at
 # http://localhost:20128/v1 with the single model id auto-fastest. If that
@@ -94,8 +105,10 @@ log() { printf '%s %s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$OMNI_TAG" "$*" >> "
 #   LAST_ERROR    one-line diagnosis for the log
 #   PROOF_MODEL   the model id the completion claims to come from (or "?")
 # A per-model 429 INSIDE the combo is absorbed by OmniRoute's fallback, so a
-# 429 here means the WHOLE combo refused - which is a gate failure for this
-# attempt (the caller keeps retrying within its bound).
+# 429 here means the WHOLE combo refused (every upstream cooled) - which is
+# a FAILURE for this attempt: the caller keeps retrying within its bound, and
+# a bound that expires on a 429 wall is a terminal refusal (429 is a failure,
+# not a pass: the seeded connection cannot complete a call either way).
 proof_once() {
     local body code
     body="/tmp/.omni-gate-body.$$"
@@ -111,13 +124,16 @@ proof_once() {
     if [ "$code" != "200" ]; then
         # Distinguish "the router is not there / not an LLM gateway" from
         # "the gateway is there but refused". 401/403 = no provider signed
-        # in or its key is rejected; anything 4xx/5xx with an error body =
-        # invalid API call / upstream failure the combo could not absorb.
+        # in or its key is rejected; 429 = every upstream behind the combo
+        # is cooled (a FAILURE - the connection cannot complete a call);
+        # anything else 4xx/5xx with an error body = invalid API call /
+        # upstream failure the combo could not absorb.
         local brief
         brief="$(head -c 300 "$body" 2>/dev/null | tr '\n' ' ')"
         case "$code" in
             000) LAST_ERROR="OmniRoute ${OMNI_BASE} did not answer the completion call" ;;
             401|403) LAST_ERROR="completion rejected (HTTP $code) - auth failure: no provider signed in, or the stored credential is invalid (${brief})" ;;
+            429) LAST_ERROR="rate_limited (HTTP 429) - every upstream behind the combo is exhausted or cooling down (the router answered, but the seeded connection cannot complete a call) (${brief})" ;;
             *) LAST_ERROR="completion failed (HTTP $code): ${brief}" ;;
         esac
         rm -f "$body"
@@ -150,13 +166,26 @@ if [ "$GATE_MODE" = "probe_only" ]; then
 fi
 
 # ── proof ────────────────────────────────────────────────────────────────────
-# Bounded loop, 1s steps (OMNI_GATE_ATTEMPTS seconds total). Each iteration:
-# healthz must be 200, then the real completion must come back well-formed.
+# Bounded loop (OMNI_GATE_ATTEMPTS seconds total, 1s steps while the router
+# is still coming up, then a 10s cadence once it answers - a 1s cadence
+# re-cools the very pool it waits to recover: each failed probe locks the
+# combo's targets for ~95s, so probing every second IS the rate limit, CI
+# runs 50860099237/50860179825). Each iteration: healthz must be 200, then
+# the real completion must come back well-formed.
 # On success: write the marker (it now means PROVEN) and log the proof line.
 # On bound expiry: return 1 with LAST_ERROR carrying the last diagnosis.
+#
+# 429 IS A FAILURE. The router answering /healthz but refusing every
+# completion with 429 means the seeded connection cannot complete a call -
+# exactly the dead-connection state this gate exists to stop. The loop keeps
+# retrying inside its bound (quota resets on ~95s windows, so a recovery
+# mid-bound still proves), but a bound that expires on a 429 wall is a
+# terminal refusal, never a pass.
 attempt=1
+UP=0
 while [ "$attempt" -le "$OMNI_ATTEMPTS" ]; do
     if curl -s --max-time 3 -o /dev/null -w '%{http_code}' "${OMNI_BASE}/healthz" 2>/dev/null | grep -q 200; then
+        UP=1
         if proof_once; then
             touch "$OMNI_MARKER" 2>/dev/null || true
             log "OmniRoute PROVEN: /healthz 200 and the '${OMNI_MODEL}' combo completed a real request (served by ${PROOF_MODEL}, HTTP 200, attempt ${attempt}/${OMNI_ATTEMPTS}) - the seeded connection has a working router."
@@ -164,7 +193,8 @@ while [ "$attempt" -le "$OMNI_ATTEMPTS" ]; do
         fi
         # Router is listening but the proof failed - keep the LAST diagnosis
         # for the terminal report; loop on (a slow combo create, a provider
-        # being signed in, a transient upstream refusal are all normal here).
+        # being signed in, a transient upstream refusal, a 429 wall that a
+        # later probe recovers from are all normal here).
         LAST_DIAGNOSIS="$LAST_ERROR (healthz 200)"
     else
         LAST_DIAGNOSIS="OmniRoute /healthz is not answering 200 at ${OMNI_BASE}"
@@ -172,7 +202,15 @@ while [ "$attempt" -le "$OMNI_ATTEMPTS" ]; do
     if [ "$OMNI_HEARTBEAT" -gt 0 ] && [ $((attempt % OMNI_HEARTBEAT)) -eq 0 ]; then
         log "OmniRoute proof still waiting (${attempt}/${OMNI_ATTEMPTS}s): ${LAST_DIAGNOSIS:-no attempts yet}"
     fi
-    sleep 1
+    # 1s steps while the router is still booting; once it answers, a 10s
+    # cadence stops the gate from re-cooling the very pool it is waiting to
+    # recover (each failed probe locks the combo's targets for ~95s). UP is
+    # tracked from the loop's own healthz check - one check per step.
+    if [ "$UP" = "1" ]; then
+        sleep "${OMNI_RETRY_DELAY:-10}"
+    else
+        sleep 1
+    fi
     attempt=$((attempt + 1))
 done
 
