@@ -173,14 +173,19 @@ jobs:
           # the marker is at <home>/.config/infinitary/run.json (CI run
           # 50429248711's data-area dump found exactly that).
           RUN_MARKER="/config/.config/infinitary/run.json"
-          # (the marker lives in abc's home; probe it from inside the container)
-          for i in $(seq 1 30); do
+          # The wait is 600s, not 300: the router gate now runs BEFORE the
+          # app's first open, and the app's own first-open connection check can
+          # itself take minutes when every free upstream behind auto-fastest is
+          # 429-cooled (run 50824661481: the gate was mid-proof, correctly, and
+          # the marker had not appeared inside 300s). Generous bound, same
+          # shape - a missing marker is still a failure, just not a fast one.
+          for i in $(seq 1 60); do
             if docker exec -u abc "$CONTAINER_NAME" test -f "$RUN_MARKER" 2>/dev/null; then
               echo "run marker present after $((i * 10))s"
               break
             fi
-            if [ "$i" -eq 30 ]; then
-              echo "ERROR: no run marker ($RUN_MARKER) after 300s - the source-build app never got as far as noting its run"
+            if [ "$i" -eq 60 ]; then
+              echo "ERROR: no run marker ($RUN_MARKER) after 600s - the source-build app never got as far as noting its run (check the router-gate proof lines in /tmp/infinitary.log first: the gate holds the first open until the router is PROVEN)"
               docker exec "$CONTAINER_NAME" sh -c 'tail -60 /tmp/infinitary.log 2>/dev/null; tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
               # Where did it write instead? Dump the app's whole data-area so
               # the run marker's real folder (if any) is in the artifact.
@@ -398,6 +403,18 @@ jobs:
             exit 1
           fi
           echo "=== Router-gate proof complete ==="
+
+          # ── INIT-DIR hygiene: no helper may sit in /custom-cont-init.d ──
+          # The lsio init executes every *.sh in that directory; the
+          # start-*.sh COPY glob caught start-infinitary-manual.sh (a
+          # /usr/local/bin helper, NOT a boot script) in CI run 50824661481.
+          # The Dockerfile's RUN mv must keep removing it - assert the init
+          # dir carries no non-boot shell script.
+          if docker exec "$CONTAINER_NAME" sh -c 'ls /custom-cont-init.d/start-infinitary-manual.sh 2>/dev/null'; then
+            echo "FAIL: start-infinitary-manual.sh is in /custom-cont-init.d - the Dockerfile must mv it out (it would execute at boot)"
+            exit 1
+          fi
+          echo "OK: the init dir carries no helper scripts (router-gate pair lives in /usr/local/bin)"
 
           # ── BOOT-PATH gate: the boot log itself must show a healthy boot ──
           # End-state probes above can pass even when the boot path was broken
@@ -741,9 +758,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # ── NEGATIVE router-gate test: a boot with a deliberately BROKEN OmniRoute
-  # must show the loud refusal + diagnosis + supervisor stop - NOT a running
-  # app and NOT a crash loop ──
+  # ── NEGATIVE router-gate test: a boot whose router cannot SERVE must show
+  # the loud refusal + diagnosis + supervisor stop - NOT a running app and
+  # NOT a crash loop ──
   #
   # The positive gate (build-test) proves the app only starts on a PROVEN
   # router; this job proves the other half of the contract: when the proof can
@@ -751,12 +768,14 @@ jobs:
   # of serving a broken connection.
   #
   # How the router is broken: an init-time bind-mount of an inert /bin/true
-  # over /usr/local/bin/omniroute serves nothing on :20128, so OmniRoute's own
-  # supervisor crash-loops on a no-op and its /healthz never answers - the
-  # "OmniRoute did not start" boot the captain hit. The gate bound is shrunk
-  # with INF_OMNI_GATE_ATTEMPTS=25 (env flows through start-infinitary.sh's
-  # runuser heredoc) so the terminal stop lands ~30s into the boot instead of
-  # after the 900s default. Everything else about the boot is stock.
+  # over /usr/local/bin/omniroute - OmniRoute's own supervisor crash-loops on
+  # the no-op, so the auto-fastest combo can never complete a call: the
+  # "router up but the connection is dead" boot the captain hit. The gate
+  # bound is shrunk with INF_OMNI_GATE_ATTEMPTS=20 + OMNI_GATE_HEARTBEAT=5
+  # (env flows through start-infinitary.sh's runuser -w whitelist) so the
+  # terminal stop lands seconds into the boot instead of after the 900s
+  # default, and the wait is visible in the log while it waits. Everything
+  # else about the boot is stock.
   router-gate-negative:
     runs-on: ubuntu-latest
 
@@ -785,17 +804,23 @@ jobs:
           # A compose override that (a) shrinks the gate bound and (b) replaces
           # the OmniRoute binary with an inert /bin/true at init time. The bind
           # mount is absolute (/bin/true exists on every runner), so OmniRoute's
-          # own supervisor crash-loops on a no-op and :20128/healthz never
-          # answers - the "OmniRoute did not start" boot the captain hit. The
-          # gate bound drops to 25s (INF_OMNI_GATE_ATTEMPTS flows through
-          # start-infinitary.sh's runuser heredoc) so the terminal stop lands
-          # ~30s into the boot instead of after the 900s default.
+          # own supervisor crash-loops on a no-op and the auto-fastest combo can
+          # never complete a call. The gate bound drops to 20 steps with a
+          # 5-step heartbeat (INF_OMNI_GATE_ATTEMPTS / OMNI_GATE_HEARTBEAT flow
+          # through start-infinitary.sh's runuser -w whitelist) so the terminal
+          # stop lands seconds into the boot instead of after the 900s default.
           cat > /tmp/omniroute-broken.yml <<'YAML'
           services:
             infinitary-webtop:
               container_name: infinitary-webtop-neg
               environment:
-                - INF_OMNI_GATE_ATTEMPTS=25
+                # 20 steps: long enough for OmniRoute to answer /healthz on a
+                # cold boot (the router itself is NOT broken here - only the
+                # proof target is), so the failure is the COMPLETION path:
+                # healthz 200, proof fails, terminal stop. The heartbeat knob
+                # makes the wait visible (every 5 steps) inside the bound.
+                - INF_OMNI_GATE_ATTEMPTS=20
+                - OMNI_GATE_HEARTBEAT=5
               volumes:
                 - /bin/true:/usr/local/bin/omniroute
           YAML
@@ -836,6 +861,9 @@ jobs:
           grep -E 'ROUTER GATE FAILED|diagnosis|NOT started|Recovery:|omniroute-gate|OmniRoute proof FAILED' "$NEG_LOG" || true
 
           # 1. The loud refusal + diagnosis + helper pointer are all present.
+          #    The gate's diagnosis line carries the OMNI_GATE_TAG prefix, and
+          #    this boot sets OMNI_GATE_HEARTBEAT, so match on the message
+          #    text, not the tag.
           grep -q 'diagnosis' "$NEG_LOG" || { echo "FAIL: no diagnosis line"; exit 1; }
           grep -q 'Recovery: sign a provider into OmniRoute' "$NEG_LOG" || { echo "FAIL: no recovery-helper pointer"; exit 1; }
           grep -q '/usr/local/bin/start-infinitary' "$NEG_LOG" || { echo "FAIL: the log does not name the helper path"; exit 1; }
@@ -858,16 +886,17 @@ jobs:
           fi
           echo "OK: no proof, no marker, no launch - the app did not start"
 
-          # 3. NOT a crash loop: the supervisor stopped (no second proof attempt
-          #    and no electron launch/restart cycle after the refusal), and the
-          #    app process is not running.
+          # 3. NOT a crash loop: the supervisor stopped (no electron launch /
+          #    restart cycle after the refusal), and the app process is not
+          #    running. (The gate's own "still waiting" heartbeats are NOT a
+          #    loop signal - the gate runs once per supervisor life by design.)
           sleep 30
           docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/neg-infinitary-2.log 2>/dev/null || : > /tmp/neg-infinitary-2.log
-          N1=$(grep -c 'OmniRoute proof still waiting' /tmp/neg-infinitary.log 2>/dev/null || true)
-          N2=$(grep -c 'OmniRoute proof still waiting' /tmp/neg-infinitary-2.log 2>/dev/null || true)
-          N1=${N1:-0}; N2=${N2:-0}
-          if [ "$N2" -gt "$N1" ]; then
-            echo "FAIL: the gate kept re-proving after the refusal (${N1} -> ${N2} wait lines) - reading as a crash loop"
+          L1=$(grep -c ' starting ' /tmp/neg-infinitary.log 2>/dev/null || true)
+          L2=$(grep -c ' starting ' /tmp/neg-infinitary-2.log 2>/dev/null || true)
+          L1=${L1:-0}; L2=${L2:-0}
+          if [ "$L2" -gt "$L1" ]; then
+            echo "FAIL: electron launch lines grew after the refusal (${L1} -> ${L2}) - reading as a crash loop"
             exit 1
           fi
           if docker exec "$CONTAINER_NAME" sh -c 'pgrep -f "out/main/index.js" >/dev/null 2>&1'; then

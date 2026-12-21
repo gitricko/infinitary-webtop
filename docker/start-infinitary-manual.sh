@@ -50,6 +50,7 @@ for a in "$@"; do
 done
 
 GATE=/usr/local/bin/omniroute-gate
+BOOT_SCRIPT=/custom-cont-init.d/start-infinitary.sh
 OMNI_BASE="${OMNIROUTE_BASE_URL:-http://localhost:20128}"
 
 if [ ! -x "$GATE" ]; then
@@ -86,10 +87,14 @@ echo "[start-infinitary] Router PROVEN. (Re)launching the Infinitary supervisor.
 # and its gate re-proves before the app's next open either way). Run as root
 # when invoked as root (it uses runuser for abc); when already abc, run it
 # directly - runuser is root-only.
+if [ ! -x "$BOOT_SCRIPT" ]; then
+    echo "ERROR: $BOOT_SCRIPT not found - this image does not carry the Infinitary boot script." >&2
+    exit 1
+fi
 if [ "$(id -u)" -eq 0 ]; then
-    runuser -l abc -c '/custom-cont-init.d/start-infinitary.sh'
+    runuser -l abc -c "$BOOT_SCRIPT"
 else
-    /custom-cont-init.d/start-infinitary.sh
+    "$BOOT_SCRIPT"
 fi
 
 echo "[start-infinitary] Done. The supervisor gates on this same proof before the app serves;"

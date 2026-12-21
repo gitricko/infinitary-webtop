@@ -49,6 +49,8 @@
 #   OMNI_GATE_REQ_TIMEOUT  per-request timeout seconds (default: 60; a slow
 #                        free-tier model can take tens of seconds)
 #   OMNI_GATE_MAX_TOKENS  max_tokens for the proof completion (default: 16)
+#   OMNI_GATE_HEARTBEAT   log a "still waiting" line every N bound-steps
+#                         (default: 30; 0 disables)
 #   OMNI_GATE_LOG        file to append progress/diagnosis lines to
 #                        (default: /tmp/infinitary.log when writable)
 #   OMNI_GATE_TAG        line prefix (default: [start-infinitary])
@@ -64,6 +66,7 @@ OMNI_MODEL="${OMNI_GATE_MODEL:-auto-fastest}"
 OMNI_ATTEMPTS="${OMNI_GATE_ATTEMPTS:-600}"
 OMNI_REQ_TIMEOUT="${OMNI_GATE_REQ_TIMEOUT:-60}"
 OMNI_MAX_TOKENS="${OMNI_GATE_MAX_TOKENS:-16}"
+OMNI_HEARTBEAT="${OMNI_GATE_HEARTBEAT:-30}"
 OMNI_LOG="${OMNI_GATE_LOG:-/tmp/infinitary.log}"
 OMNI_TAG="${OMNI_GATE_TAG:-[start-infinitary]}"
 # Marker whose presence means the proof PASSED this container's life. Lives
@@ -155,7 +158,7 @@ while [ "$attempt" -le "$OMNI_ATTEMPTS" ]; do
     else
         LAST_DIAGNOSIS="OmniRoute /healthz is not answering 200 at ${OMNI_BASE}"
     fi
-    if [ $((attempt % 60)) -eq 0 ]; then
+    if [ "$OMNI_HEARTBEAT" -gt 0 ] && [ $((attempt % OMNI_HEARTBEAT)) -eq 0 ]; then
         log "OmniRoute proof still waiting (${attempt}/${OMNI_ATTEMPTS}s): ${LAST_DIAGNOSIS:-no attempts yet}"
     fi
     sleep 1

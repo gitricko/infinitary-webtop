@@ -180,8 +180,14 @@ RUN npm install -g omniroute@${OMNIROUTE_VERSION} && \
 # copying narrowly is the same guarantee stated once, at the source.
 RUN mkdir -p /custom-cont-init.d
 COPY --chown=abc:abc common.sh /custom-cont-init.d/
+# start-infinitary-manual.sh matches the start-*.sh glob but is NOT a boot
+# script - it is the manual recovery helper (/usr/local/bin/start-infinitary,
+# copied below). The lsio init would execute any *.sh in this directory, so it
+# is moved out before the init ever sees it (hermes-webtop's self-check mv is
+# the same shape; the ci-lint-check boot-path invariant guards the copy side).
 COPY --chown=abc:abc start-*.sh /custom-cont-init.d
 COPY --chown=abc:abc *.json /custom-cont-init.d
+RUN mv /custom-cont-init.d/start-infinitary-manual.sh /tmp/start-infinitary-manual.sh
 
 # self-check ships as `self-check` OUTSIDE the init dir (hermes-webtop Dockerfile
 # does the same): CI re-runs it post-boot as the boot gate, and nothing at boot
@@ -221,7 +227,10 @@ RUN chmod 0755 /usr/local/bin/add-ninerouter-provider /usr/local/bin/add-tailsca
 #                              re-proves the router and (re)launches the
 #                              Infinitary supervisor - no container restart.
 COPY --chown=abc:abc omniroute-gate.sh /usr/local/bin/omniroute-gate
-COPY --chown=abc:abc start-infinitary-manual.sh /usr/local/bin/start-infinitary
+# Moved out of the init dir above (the start-*.sh glob caught it); that mv
+# lands the file root-owned, so take ownership back here.
+RUN chown abc:abc /tmp/start-infinitary-manual.sh \
+    && mv /tmp/start-infinitary-manual.sh /usr/local/bin/start-infinitary
 RUN chmod 0755 /usr/local/bin/omniroute-gate /usr/local/bin/start-infinitary \
     && test -x /usr/local/bin/omniroute-gate \
     && test -x /usr/local/bin/start-infinitary \
