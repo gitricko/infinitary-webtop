@@ -394,30 +394,30 @@ jobs:
           fi
           echo "Boot log audit passed: all init scripts exited 0, self-check not in the init path, init completed."
 
-          # 4. The seed landed on FIRST BOOT, as abc. Both halves: the account
-          #    store (the connection) and the DB rows (which point the first
-          #    mate at it). Neither is applied at build time - /config is a
-          #    named volume, so build-time writes under it are shadowed on
-          #    first run, and the build would own the folder as uid 911 while
-          #    abc is uid 1000 (CI run 50542155885: EACCES crash loop).
-          #    Init-order audit: the store install now prints the seed script's
-          #    own "--no-accounts" line (the store-only foreground pass); the
-          #    rows are applied later by the background supervisor, whose
-          #    "settings rows applied" line goes to /tmp/infinitary.log, so
-          #    that half is asserted from the pulled app log below.
-          if grep -q 'seed-infinitary-settings' "$BOOT_LOG"; then
-            echo "OK: the seed ran during boot"
-            grep -E 'seed-infinitary-settings|connection store installed|settings rows applied' "$BOOT_LOG" | head -8 || true
-            if grep -q 'WARNING: connection-store install failed' "$BOOT_LOG"; then
-              echo "FAIL: the seed reported a failure during boot"
+          # 4. The seed landed on FIRST BOOT, gated on a PROVEN router. Both
+          #    halves: the account store (the connection) and the DB rows
+          #    (which point the first mate at it). This CI boot's router is
+          #    real and healthy, so the gate proves it and seeds - assert the
+          #    proof line and both seed lines appear, in the pulled app log
+          #    (the gate runs in the supervisor's background half; its output
+          #    goes to /tmp/infinitary.log, collected with the boot logs).
+          #    The unseeded path is asserted positively by the dead-port
+          #    negative check in the router-wiring gate above.
+          cat /tmp/infinitary-supervisor.ci.log /tmp/infinitary.ci.log > /tmp/infinitary-gate.log 2>/dev/null || true
+          if grep -q 'OmniRoute PROVEN' /tmp/infinitary-gate.log; then
+            echo "OK: the router was proven at boot and the seed ran"
+            grep -E 'OmniRoute PROVEN|router proven - seeding|connection store installed|settings rows applied' /tmp/infinitary-gate.log | head -8 || true
+            if ! grep -q -- '--no-accounts: installed the account store' /tmp/infinitary-gate.log; then
+              echo "FAIL: the gated boot seed did not report the account-store install - the store is what makes the container pre-configured"
               exit 1
             fi
-            if ! grep -q -- '--no-accounts: installed the account store' "$BOOT_LOG"; then
-              echo "FAIL: the boot-time seed did not report the account-store install - the store is what makes the container pre-configured"
+            if ! grep -q 'settings rows applied' /tmp/infinitary-gate.log; then
+              echo "FAIL: the gated boot seed did not report the settings rows applied"
               exit 1
             fi
           else
-            echo "FAIL: the seed never ran during boot - a fresh container would start at its first-run gate, not pre-configured"
+            echo "FAIL: the router was never proven at boot - a working CI router must seed; see /tmp/infinitary.log in the boot-logs artifact"
+            tail -20 /tmp/infinitary-gate.log || true
             exit 1
           fi
 
@@ -581,10 +581,23 @@ jobs:
           #       wiring lives in background subshells behind the routers'
           #       health waits, so the assertion polls instead of racing them.
           echo "=== Router-wiring gate: helpers on PATH + combo state via the live API ==="
-          if docker exec -u abc "$CONTAINER_NAME" sh -c 'command -v add-ninerouter-provider && command -v add-tailscale-provider'; then
-            echo "OK: the provider helpers are on abc's PATH (/usr/local/bin)"
+          if docker exec -u abc "$CONTAINER_NAME" sh -c 'command -v add-ninerouter-provider && command -v add-tailscale-provider && command -v seed-infinitary-data && command -v infinitary-seed-gate'; then
+            echo "OK: the seed-gate + provider helpers are on abc's PATH (/usr/local/bin)"
           else
-            echo "FAIL: add-ninerouter-provider / add-tailscale-provider are not on abc's PATH"
+            echo "FAIL: add-ninerouter-provider / add-tailscale-provider / seed-infinitary-data / infinitary-seed-gate are not on abc's PATH"
+            exit 1
+          fi
+          # Negative check of the SEED GATE, cheaply: the shared proof function
+          # against a dead port must report NOT ready (the 429/error-object
+          # path rides the same code). The positive path is asserted by the
+          # boot-log lines below (this CI boot's router is real and working).
+          if docker exec "$CONTAINER_NAME" sh -c '
+            source /usr/local/bin/infinitary-seed-gate
+            INF_GATE_URL=http://localhost:1
+            ! omniroute_proof $(( $(date +%s) + 2 )) 2>/dev/null'; then
+            echo "OK: the seed gate reports not-ready against a dead port"
+          else
+            echo "FAIL: the seed gate proved a dead port - the proof is broken"
             exit 1
           fi
           # The 9Router wiring is ONE entry, `ninerouter/auto-fastest`: 9Router's

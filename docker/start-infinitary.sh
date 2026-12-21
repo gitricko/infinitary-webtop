@@ -68,54 +68,38 @@
 # depended on the router being up moved INTO the backgrounded supervisor half
 # below, where a bounded, non-fatal probe costs the boot nothing.
 # What the old wait was FOR, and where it lives now:
-#   - the app's first-boot connection check should find a live router: the
-#     supervisor probes /healthz in the background and only records
-#     omni-route-up once the router answers; the app's own check and any later
-#     pass see it there. A container with no OmniRoute still boots - the
-#     connection just comes up unchecked (self-check reports it, as before).
-#   - the seeded rows landing in the DB: applied by the background row-applier
-#     once the app has migrated its schema (unchanged behaviour, still
-#     idempotent, still asserted in CI by reading firstmate-model back out).
+#   - the seed: the backgrounded supervisor half gates BOTH seed halves on a
+#     PROVEN router (healthz + a real completion, shared proof in
+#     /usr/local/bin/infinitary-seed-gate) and seeds only on proof. A
+#     container whose router never proves still boots - the app runs, seedless,
+#     at its first-run gate; fix OmniRoute then run seed-infinitary-data.
+#   - the seeded rows landing in the DB: applied once the app has migrated
+#     its schema (unchanged behaviour, still idempotent, still asserted in CI
+#     by reading firstmate-model back out).
 # hermes-webtop reference: services are nohup'd or supervisor-looped into the
 # background there and only short bounded verification runs in the foreground.
 #
 # INIT-ORDER AUDIT stamps (CI's wall-time gate, budget 30s): the epoch lines
-# below bracket this script's foreground work - the file-copy seed and the
-# supervisor launch. Anything slower than the budget is a foreground wait that
-# belongs in the backgrounded half.
+# below bracket this script's foreground work - it is launch-only; the seed
+# gate and the supervisor live in the backgrounded half. Anything slower than
+# the budget is a foreground wait that belongs in the backgrounded half.
 echo "[init-clock] start-infinitary.sh $(date +%s)"
 
-# THE ACCOUNT STORE (the connection itself: registry.json + custom-auth.json)
-# is installed HERE, in the foreground, because it is plain file copying - no
-# DB, no port, no waiting, milliseconds. NOT at build time, for two
-# independent reasons: /config is a named volume, so anything written under it
-# during the build is shadowed by the empty volume on first run; and the build
-# would create /config/.config/infinitary as the build-stage user (uid 911)
-# while abc is uid 1000, so the app could not write its own display.auth and
-# would crash-loop on EACCES (CI run 50542155885).
-#
-# The DB ROWS are NOT applied here: the app's compatibility guard refuses a
-# database that has tables but no schema_migrations (schemaHistoryKnown,
-# src/core/storage/db.ts), and the guard runs BEFORE any migration - a
-# pre-boot seed must not create the settings table at all (CI run 50544720664
-# crash-looped every launch with rc=65 when it did). --no-accounts installs
-# the store and skips the DB entirely, so no probe of the schema is even made.
-echo "[start-infinitary] Installing Infinitary's connection store (files only, no DB, no waiting)..."
-mkdir -p /config/.config/infinitary
-chown -R abc:abc /config/.config/infinitary
-INF_SEED_LOG="/tmp/infinitary-seed.log"
-if runuser -l abc -c 'HOME=/config /usr/local/bin/seed-infinitary --data-dir /config/.config/infinitary --no-accounts' > "$INF_SEED_LOG" 2>&1; then
-    # Prefixed into the boot log so CI can assert the seed ran (it greps the
-    # container log for these lines); the raw seed output goes to its own file.
-    sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG"
-    echo "[start-infinitary] connection store installed; the settings rows are applied by the supervisor once the app's schema exists."
-else
-    # Not fatal: the app still starts, and without the store it shows the
-    # first-run gate instead of going straight to the first mate. Loud, but
-    # never a dead boot (the README's boot contract).
-    sed 's/^/[start-infinitary] seed: /' "$INF_SEED_LOG" || true
-    echo "[start-infinitary] WARNING: connection-store install failed - the app will start at its first-run gate instead of pre-configured (see the seed lines above)." >&2
-fi
+# Nothing is installed in this script's foreground any more: BOTH seed halves
+# (store + rows) are gated on a PROVEN router in the backgrounded supervisor
+# below. /config is still never touched at build time (named-volume shadowing;
+# uid 911 vs abc - CI run 50542155885), and the gate installs everything as
+# abc. The DB rows still wait for the app's migrated schema (a pre-boot seed
+# must not create the settings table: CI run 50544720664, rc=65 crash loop).
+
+# The SEED (connection store + settings rows) is GATED on a proven router:
+# healthz 200 AND one real completion through auto-fastest (a 429 - the known
+# free-tier limit - is not proven). The gate runs in the BACKGROUNDED
+# supervisor below on a bounded window, so this script's foreground grows no
+# wait (init-order audit unchanged). Not proven within the window: seed
+# NOTHING - the app still starts, at its first-run gate exactly like an
+# unseeded container; the log names the one-line recovery
+# (`seed-infinitary-data` after fixing OmniRoute - no restart needed).
 
 echo "[start-infinitary] Starting Infinitary (windowless run, source build)..."
 
@@ -137,15 +121,13 @@ INF_INIT_RESTART_DELAY="${INF_INIT_RESTART_DELAY:-5}"
 # schema" (see the loop below). Lives in /tmp: it is a boot-time hint, not
 # user data, and the row seed is idempotent anyway.
 INF_ROWS_APPLIED="/tmp/infinitary-rows-applied"
-# How long the row-applier waits (in 1s steps) for the app's first open to
-# create the schema before giving up. The app migrates on its first open, which
-# takes seconds; this is generous.
+# How long the row-applier waits (1s steps) for the app's first open to create
+# the schema, once the router has been proven. Generous: the app migrates on
+# its first open.
 INF_ROWS_WAIT_ATTEMPTS="${INF_ROWS_WAIT_ATTEMPTS:-120}"
-# How long the OmniRoute watcher (below) waits for the router before recording
-# that it never came up in this container's life. Non-fatal by design: a
-# container with no OmniRoute just never writes the marker.
-INF_OMNI_WATCH_ATTEMPTS="${INF_OMNI_WATCH_ATTEMPTS:-180}"
-INF_OMNI_MARKER="/tmp/infinitary-omni-route-up"
+# How long the router gate (below) waits for OmniRoute to be PROVEN before
+# giving up and letting the app run unseeded. Non-fatal by design.
+INF_SEED_GATE_ATTEMPTS="${INF_SEED_GATE_ATTEMPTS:-300}"
 
 # Fail loudly at boot (into the log) if the baked build is missing - a silent
 # supervisor loop would otherwise retry a path that can never appear.
@@ -162,55 +144,40 @@ fi
     flock -n 9 || exit 0
 
     while true; do
-        # Apply the settings rows once the app has created its schema.
-        #
-        # This has to run WHILE the app is up, not after it exits: a healthy app
-        # does not exit, so a post-exit pass would never fire on the one boot
-        # that needs it most. It waits (bounded) for firstmate.db to appear -
-        # the app creates and migrates it on its first open - then seeds once.
-        # The seed itself refuses to write under a live run.json, so it is the
-        # schema's presence, not a race, that decides when this is safe; and it
-        # is idempotent, so a second pass changes nothing.
-        #
-        # No `runuser` here: this whole loop already runs AS abc (the supervisor
-        # is launched under `runuser -l abc` below), and abc's zsh PATH does not
-        # include /usr/sbin where runuser lives - the nested call failed with
-        # "command not found: runuser" on every attempt (CI run 50551442618).
-        #
-        # The OmniRoute watcher (the old foreground wait, now background): the
-        # app's first-boot connection check asks OmniRoute, which - filename
-        # order - starts only after this script returned. Recording "router is
-        # up" here as a marker lets the app's own check (and any later manual
-        # pass) see the router without the BOOT paying for the wait. Bounded,
-        # non-fatal, idempotent.
-        if [ ! -f "$INF_OMNI_MARKER" ]; then
-            (
-                for _ in $(seq 1 "$INF_OMNI_WATCH_ATTEMPTS"); do
-                    if curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://localhost:20128/healthz 2>/dev/null | grep -q 200; then
-                        touch "$INF_OMNI_MARKER"
-                        echo "[start-infinitary] OmniRoute (:20128) is up - the seeded connection has a live router to check against." >> "$INF_INIT_LOG"
-                        break
-                    fi
-                    sleep 1
-                done
-            ) &
-            disown 2>/dev/null || true
-        fi
-
+        # THE SEED GATE: wait (bounded, 1s steps) for the router to be PROVEN
+        # - healthz 200 AND a real auto-fastest completion, shared proof in
+        # /usr/local/bin/infinitary-seed-gate. On proof: install the store
+        # (idempotent file copy) and apply the settings rows through the
+        # existing row-applier shape (the rows need the app's migrated
+        # schema, so the applier still waits for firstmate.db). On window
+        # expiry: seed NOTHING and log the recovery line - the app is
+        # already running and reaches its first-run gate unseeded.
         if [ ! -f "$INF_ROWS_APPLIED" ]; then
             (
-                for _ in $(seq 1 "$INF_ROWS_WAIT_ATTEMPTS"); do
-                    if [ -f "$HOME/.config/infinitary/firstmate.db" ]; then
-                        if /usr/local/bin/seed-infinitary \
-                            --data-dir "$HOME/.config/infinitary" \
-                            --only-rows --allow-running >> "$INF_INIT_LOG" 2>&1; then
+                _proof_deadline=$(( $(date +%s) + INF_SEED_GATE_ATTEMPTS ))
+                source /usr/local/bin/infinitary-seed-gate
+                if omniroute_proof "$_proof_deadline" >> "$INF_INIT_LOG" 2>&1; then
+                    # No `runuser` here: this loop already runs AS abc, and
+                    # abc's PATH has no /usr/sbin (CI run 50551442618).
+                    echo "[start-infinitary] router proven - seeding Infinitary data" >> "$INF_INIT_LOG"
+                    if HOME=/config /usr/local/bin/seed-infinitary \
+                        --data-dir "$HOME/.config/infinitary" --no-accounts >> "$INF_INIT_LOG" 2>&1; then
+                        echo "[start-infinitary] connection store installed" >> "$INF_INIT_LOG"
+                    fi
+                    for _ in $(seq 1 "$INF_ROWS_WAIT_ATTEMPTS"); do
+                        if [ -f "$HOME/.config/infinitary/firstmate.db" ] \
+                            && /usr/local/bin/seed-infinitary \
+                                --data-dir "$HOME/.config/infinitary" \
+                                --only-rows --allow-running >> "$INF_INIT_LOG" 2>&1; then
                             touch "$INF_ROWS_APPLIED"
                             echo "[start-infinitary] settings rows applied after the app's first open." >> "$INF_INIT_LOG"
                             break
                         fi
-                    fi
-                    sleep 1
-                done
+                        sleep 1
+                    done
+                else
+                    echo "[start-infinitary] router not proven within ${INF_SEED_GATE_ATTEMPTS}s - starting unseeded; fix OmniRoute (sign a provider in) then run seed-infinitary-data - no container restart needed." >> "$INF_INIT_LOG"
+                fi
             ) &
         fi
 

@@ -190,6 +190,20 @@ COPY --chown=abc:abc *.json /custom-cont-init.d
 COPY --chown=abc:abc self-check.sh /usr/local/bin/self-check
 RUN chmod 0755 /usr/local/bin/self-check
 
+# The seed gate: ONE definition of "the router is PROVEN" (healthz + a real
+# auto-fastest completion), sourced by BOTH the boot gate in
+# start-infinitary.sh and the seed-infinitary-data helper below. Never copy
+# this into /custom-cont-init.d (boot-path invariant).
+COPY --chown=abc:abc infinitary-seed-gate.sh /usr/local/bin/infinitary-seed-gate
+RUN chmod 0755 /usr/local/bin/infinitary-seed-gate
+
+# The manual seed helper: after fixing OmniRoute (sign a provider in), run
+# `seed-infinitary-data` to seed Infinitary's data - no container restart
+# needed. Same operator-helper home as the provider helpers; NOT in the init
+# dir (boot-path invariant).
+COPY --chown=abc:abc seed-infinitary-data.sh /usr/local/bin/seed-infinitary-data
+RUN chmod 0755 /usr/local/bin/seed-infinitary-data
+
 # Operator helpers, same home as self-check: /usr/local/bin is on PATH for
 # EVERY user (abc included), so a human or an agent inside the container can
 # run them by name. Both register an OpenAI-compatible provider in OmniRoute
