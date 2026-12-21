@@ -151,6 +151,16 @@ def omni_ok():
         return True, "OmniRoute answers"
     return False, f"OmniRoute at {OMNI_BASE} not ready (HTTP {code}) {raw[:120]}"
 
+def omni_mgmt_ok():
+    # The management API (/api/provider-nodes) may require auth until the
+    # requireLogin=false flip takes effect on the server. Wait for it to
+    # answer unauthenticated (HTTP 200) before touching provider/combo
+    # mutations, otherwise every step 1+ fails with HTTP 401.
+    res, code, raw = omni("GET", "/api/provider-nodes")
+    if code == 200:
+        return True, "OmniRoute management API answers"
+    return False, f"OmniRoute management API at {OMNI_BASE} not ready (HTTP {code}) {raw[:120]}"
+
 def nr_ok():
     res, code, raw = nr("GET", "/api/health")
     if code == 200:
@@ -162,6 +172,10 @@ if not DRY:
     if not ok:
         print(f"[add-ninerouter-provider] ERROR: {note}")
         sys.exit(1)
+    ok, note = wait_for("OmniRoute management API", omni_mgmt_ok)
+    if not ok:
+        warn(f"{note} — skipping (boot-safe: management API never became reachable)")
+        sys.exit(0)
     ok, note = wait_for("9Router", nr_ok)
     if not ok:
         warn(f"{note} — skipping (boot-safe: this is a warning, not a boot failure)")
