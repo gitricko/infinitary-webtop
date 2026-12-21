@@ -25,6 +25,14 @@ fi
 
 DATA_DIR="${HOME}/.config/infinitary"
 
+# The helper may run as root (docker exec, CI); the seed writes into abc's
+# data folder and must stay abc-owned (the uid-911/abc EACCES class, CI run
+# 50542155885). Root therefore re-execs as abc - with abc's HOME, which IS
+# /config in this image, so DATA_DIR and the seed's default agree.
+if [ "$(id -u)" = 0 ] && id abc >/dev/null 2>&1; then
+  exec runuser -l abc -c "$0 $*"
+fi
+
 # Router down right now: nothing to prove against.
 if ! curl -s --max-time 3 -o /dev/null http://localhost:20128/healthz 2>/dev/null; then
   echo "seed-infinitary-data: OmniRoute is not up - start/fix it first (http://localhost:20128), then re-run this." >&2
