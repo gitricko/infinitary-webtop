@@ -162,7 +162,16 @@ INF_ROWS_WAIT_ATTEMPTS="${INF_ROWS_WAIT_ATTEMPTS:-120}"
 # script (i) before start-omniroute.sh (o), so on a cold boot the bound covers
 # OmniRoute's own startup, the fresh-init combo create, and the provider
 # wiring. Env-tunable; shared with /usr/local/bin/omniroute-gate.
-INF_OMNI_GATE_ATTEMPTS="${INF_OMNI_GATE_ATTEMPTS:-900}"
+#
+# 1500, not 900: the bound is the WHOLE wait for a live upstream, and on a
+# fresh CI container every free tier behind auto-fastest can be 429-cooled
+# for 10+ minutes straight (run 50850764188: 900s of ALL_TARGETS_SKIPPED -
+# the cap itself was the failure, the gate was right throughout). CI's
+# verdict poll is bounded at 1900s, so the gate must land its verdict
+# (PROVEN or refusal) INSIDE that: 1500s of proof + margin. The proof is
+# 1s-step polling, so a longer bound costs nothing when an upstream is live
+# (it proves in seconds) and only helps when one is not.
+INF_OMNI_GATE_ATTEMPTS="${INF_OMNI_GATE_ATTEMPTS:-1500}"
 # The gate's heartbeat cadence ("still waiting" line every N bound-steps).
 # MUST fire inside the bound or the gate logs nothing while it waits: the
 # supervisor's diagnosis extraction and the manual helper's output both read

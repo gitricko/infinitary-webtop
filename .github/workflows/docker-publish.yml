@@ -129,37 +129,43 @@ jobs:
           # supervisor, not just that the port is bound.
           echo "=== Router-gate proof (before the healthz wait, so the bound is not burned mid-step) ==="
           # The router gate runs BEFORE the app's first open, and on CI the
-          # only upstreams behind auto-fastest are free tiers that are
-          # frequently 429-cooled - the proof can legitimately take the whole
-          # default 900s. The run-marker wait below is bounded (600s), so the
-          # proof must complete (or the supervisor must refuse LOUDLY) inside
-          # THIS step instead: poll /tmp/infinitary.log up to ~15 minutes for
-          # the PROVEN line (or a refusal - which is a FAILURE here, this boot
-          # has a working router), then hand over to the normal checks.
-          echo "--- waiting for the router-gate verdict in /tmp/infinitary.log ---"
-          GATE_LOG=/tmp/ci-infinitary.log
+          # only upstreams behind auto-fastest are free tiers that can be
+          # 429-cooled for 10+ minutes straight (run 50850764188: 900s of
+          # ALL_TARGETS_SKIPPED - the cap itself was the failure). The wait
+          # below is bounded at 1800s - LONGER than the gate's 1800s bound is
+          # not enough margin, so it polls the GATE'S OWN log
+          # (/tmp/infinitary-gate.log) up to ~30 minutes for the PROVEN line
+          # (or a refusal - which is a FAILURE here, this boot has a working
+          # router; the gate log then says WHICH upstream refused, the
+          # evidence a flaky-free-upstream rerun needs), then hands over to
+          # the normal checks.
+          echo "--- waiting for the router-gate verdict in /tmp/infinitary-gate.log ---"
+          GATE_LOG=/tmp/ci-infinitary-gate.log
+          INF_LOG=/tmp/ci-infinitary.log
           GATE_VERDICT=""
-          for i in $(seq 1 90); do
-            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > "$GATE_LOG" 2>/dev/null || : > "$GATE_LOG"
+          for i in $(seq 1 190); do
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-gate.log 2>/dev/null' > "$GATE_LOG" 2>/dev/null || : > "$GATE_LOG"
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > "$INF_LOG" 2>/dev/null || : > "$INF_LOG"
             if grep -q 'OmniRoute PROVEN:' "$GATE_LOG"; then
               GATE_VERDICT="proven"
               echo "router PROVEN after $((i * 10))s of this step"
               break
             fi
-            if grep -q 'ROUTER GATE FAILED' "$GATE_LOG"; then
+            if grep -q 'ROUTER GATE FAILED' "$INF_LOG"; then
               GATE_VERDICT="refused"
               break
             fi
             sleep 10
           done
           if [ "$GATE_VERDICT" = "refused" ]; then
-            echo "FAIL: the router gate REFUSED on a boot whose OmniRoute is stock - on CI the free upstreams are 429-cooled at worst, but /bin/true is not mounted here, so a refusal means the proof is broken, not the router"
-            cat "$GATE_LOG" || true
+            echo "FAIL: the router gate REFUSED on a boot whose OmniRoute is stock - the gate's own log below shows which upstream refused (a 429-cooled free pool is environmental: rerun the job)"
+            cat "$GATE_LOG" "$INF_LOG" || true
             exit 1
           fi
           if [ "$GATE_VERDICT" != "proven" ]; then
-            echo "FAIL: the router gate produced no verdict (PROVEN or refusal) in 900s"
-            cat "$GATE_LOG" || true
+            echo "FAIL: the router gate produced no verdict (PROVEN or refusal) in 1900s"
+            echo "--- gate log / init log / supervisor log ---"
+            cat "$GATE_LOG" "$INF_LOG" || true
             docker exec "$CONTAINER_NAME" sh -c 'tail -20 /tmp/infinitary-supervisor.log 2>/dev/null' || true
             exit 1
           fi
@@ -855,12 +861,13 @@ jobs:
           # mount is absolute (/bin/true exists on every runner), so OmniRoute's
           # own supervisor crash-loops on a no-op and the auto-fastest combo can
           # never complete a call. The gate bound drops to 45 steps with a
-          # 10-step heartbeat (INF_OMNI_GATE_ATTEMPTS / OMNI_GATE_HEARTBEAT flow
-          # through start-infinitary.sh's runuser -w whitelist) so the terminal
-          # stop lands under a minute into the boot instead of after the 900s
-          # default. The heartbeat is what makes the wait VISIBLE: a bound
-          # shorter than the heartbeat cadence logs nothing while the gate
-          # waits (CI run 50830862035).
+          # 10-step heartbeat (INF_OMNI_GATE_ATTEMPTS / INF_OMNI_GATE_HEARTBEAT
+          # flow through start-infinitary.sh's runuser -w whitelist - the
+          # OMNI_-prefixed name alone does NOT cross runuser, CI run
+          # 50850764188) so the terminal stop lands under a minute into the
+          # boot instead of after the 1500s default. The heartbeat is what
+          # makes the wait VISIBLE: a bound shorter than the heartbeat cadence
+          # logs nothing while the gate waits (CI run 50830862035).
           cat > /tmp/omniroute-broken.yml <<'YAML'
           services:
             infinitary-webtop:
@@ -872,7 +879,7 @@ jobs:
                 # healthz 200, proof fails, terminal stop. The heartbeat knob
                 # makes the wait visible (every 10 steps) inside the bound.
                 - INF_OMNI_GATE_ATTEMPTS=45
-                - OMNI_GATE_HEARTBEAT=10
+                - INF_OMNI_GATE_HEARTBEAT=10
               volumes:
                 - /bin/true:/usr/local/bin/omniroute
           YAML
@@ -957,7 +964,15 @@ jobs:
             echo "FAIL: electron launch lines grew after the refusal (${L1} -> ${L2}) - reading as a crash loop"
             exit 1
           fi
-          if docker exec "$CONTAINER_NAME" sh -c 'pgrep -f "out/main/index.js" >/dev/null 2>&1'; then
+          # The app-process probe must NOT match its own assertion shell:
+          # pgrep -f "out/main/index.js" also matches this very assertion's
+          # own `docker exec sh -c 'pgrep -f "out/main/index.js"'` - the
+          # sh -c's argv CONTAINS the pattern, so pgrep matched its own
+          # shell and the job failed "the app process is running" on a boot
+          # that had correctly refused (CI run 50850994752). Anchor the
+          # pattern on the electron binary path, which the assertion's own
+          # sh -c command line does not carry.
+          if docker exec "$CONTAINER_NAME" sh -c 'pgrep -f "electron --no-sandbox /opt/infinitary/out/main/index.js run" >/dev/null 2>&1'; then
             echo "FAIL: the Infinitary app process is running on a broken router"; exit 1
           fi
           echo "OK: supervisor stopped cleanly - no re-proof, no app process"
