@@ -21,22 +21,26 @@ set -euo pipefail
 #      → PUT /api/providers/<id>
 #   4. Import the requested model into the provider's model list.
 #      → POST /api/provider-models
-#   5. Add that provider's model to the existing `auto-fastest` combo
-#      (appended, never duplicated; the combo must already exist).
+#   5. Put that provider's model at the FRONT of the existing `auto-fastest`
+#      combo (first in declared order; append-never-duplicate keeps it there
+#      on re-runs; the combo must already exist — this helper never creates
+#      one).
 #      → GET /api/combos + PUT /api/combos/<id>
 #
 # Every step is idempotent: re-running with the same IP is a no-op/update.
 #
 # Usage:
 #   add-tailscale-provider.sh <ip-address>
-#   PROVIDER_NAME=peer MODEL_NAME=qwen3.8:27b add-tailscale-provider.sh 100.79.117.84
+#   PROVIDER_NAME=peer MODEL_NAME=qwen add-tailscale-provider.sh 100.79.117.84
 #   add-tailscale-provider.sh --dry-run 100.79.117.84   # plan only, no writes
 #
 # Environment:
 #   TSC_IP              (alt to the positional arg) IP or host[:port] of the peer
 #   TSC_PORT            port for a bare-host arg (default: 11434)
-#   MODEL_NAME          model id to import + combo-ify (default: qwen3.8:27b)
+#   MODEL_NAME          model id to import + combo-ify (default: qwen)
 #   PROVIDER_NAME       provider/node/connection name (default: tailscale)
+#   TSC_COMBO_POSITION  where the model sits in the combo: front (default —
+#                       first in declared order) or append
 #   OMNIROUTE_BASE_URL  OmniRoute server (default: http://127.0.0.1:20128)
 #   OMNIROUTE_API_KEY   (optional) management key, only if the server requires one
 #   TSC_DUMMY_KEY       credential stored on the connection (default: sk-noauth-tailscale)
@@ -70,11 +74,12 @@ fi
 TSC_IP="${TSC_IP:-}"
 TSC_PORT="${TSC_PORT:-11434}"
 
-MODEL_NAME="${MODEL_NAME:-qwen3.8:27b}"
+MODEL_NAME="${MODEL_NAME:-qwen}"
 PROVIDER_NAME="${PROVIDER_NAME:-tailscale}"
 OMNIROUTE_BASE_URL="${OMNIROUTE_BASE_URL:-http://127.0.0.1:20128}"
 TSC_DUMMY_KEY="${TSC_DUMMY_KEY:-sk-noauth-tailscale}"
 TSC_TIMEOUT="${TSC_TIMEOUT:-10}"
+TSC_COMBO_POSITION="${TSC_COMBO_POSITION:-front}"
 
 if [[ -z "$TSC_IP" ]]; then
     echo "ERROR: no IP address given. Usage: $0 <ip-address>" >&2
@@ -103,13 +108,14 @@ if [[ "${TSC_DRY_VERBOSE:-0}" == "1" ]]; then
 fi
 
 python3 - "$DRY_RUN" "$PROVIDER_NAME" "$TSC_BASE" "$MODEL_NAME" \
-        "$OMNIROUTE_BASE_URL" "${OMNIROUTE_API_KEY:-}" "$TSC_DUMMY_KEY" "$TSC_TIMEOUT" <<'PYEOF'
+        "$OMNIROUTE_BASE_URL" "${OMNIROUTE_API_KEY:-}" "$TSC_DUMMY_KEY" "$TSC_TIMEOUT" "$TSC_COMBO_POSITION" <<'PYEOF'
 import json, sys, os, urllib.request, urllib.parse
 
-(DRY, NAME, TSC_BASE, MODEL, OMNI_BASE, API_KEY, DUMMY_KEY, TIMEOUT_S) = sys.argv[1:9]
+(DRY, NAME, TSC_BASE, MODEL, OMNI_BASE, API_KEY, DUMMY_KEY, TIMEOUT_S, COMBO_POS) = sys.argv[1:10]
 DRY = (DRY == "1")
 OMNI_BASE = OMNI_BASE.rstrip("/")
 TIMEOUT = int(TIMEOUT_S)
+COMBO_POS = (COMBO_POS or "front").lower()
 
 def req(method, path, body=None, expect_json=True):
     url = OMNI_BASE + path
@@ -280,9 +286,25 @@ if combo is None:
 else:
     existing = combo.get("models", [])
     if any((m.get("providerId") == node_id and m.get("model") == full) for m in existing):
-        action, new_models = "already-in-combo (no-op)", existing
-    else:
+        # Already wired. With position=front, make sure it IS first: hoist an
+        # existing entry that drifted behind others back to index 0 (the
+        # declared order is the priority order for priority/fill-first-style
+        # strategies), otherwise this is a no-op.
+        idx = next((i for i, m in enumerate(existing)
+                    if m.get("providerId") == node_id and m.get("model") == full), -1)
+        if COMBO_POS == "front" and idx > 0:
+            new_models = [existing[idx]] + [m for i, m in enumerate(existing) if i != idx]
+            action = f"already-in-combo, hoisted to front (was index {idx})"
+        else:
+            action, new_models = "already-in-combo (no-op)", existing
+    elif COMBO_POS == "append":
         action, new_models = "appending", existing + [combo_entry]
+    else:
+        # front (default): the model leads the combo's declared order. OmniRoute
+        # keeps the FIRST target protected from affinity shuffling and ordered
+        # strategies (priority, fill-first, lkgp) walk the declared order, so
+        # front position = tried first; other strategies still score it normally.
+        action, new_models = "inserting at front", [combo_entry] + existing
     payload = {
         "name": combo.get("name", COMBO),
         "strategy": combo.get("strategy", "priority"),

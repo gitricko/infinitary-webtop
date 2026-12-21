@@ -209,14 +209,17 @@ else
         fi
     fi
 
-    # Register the local 9Router as a provider inside OmniRoute and append
-    # its auto-fastest models to OmniRoute's combo. This is the right seam
-    # for a step that needs BOTH routers: it runs inside start-omniroute.sh's
-    # backgrounded subshell (so nothing in the init sequence waits on it) and
-    # it sits after OmniRoute's healthz here, while start-ninerouter.sh (n <
-    # o) has already launched 9Router and its own background subshell is
-    # configuring it - the helper's bounded --boot wait covers 9Router's
-    # readiness and degrades to a warning if it never answers.
+    # Register the local 9Router as a provider inside OmniRoute and append its
+    # auto-fastest COMBO as the single entry ninerouter/auto-fastest (9Router
+    # routes that id through its own combo - one entry replaces the old
+    # per-model fan-out, and a re-run folds any legacy ninerouter/<member>
+    # entries away in the same PUT). This is the right seam for a step that
+    # needs BOTH routers: it runs inside start-omniroute.sh's backgrounded
+    # subshell (so nothing in the init sequence waits on it) and it sits after
+    # OmniRoute's healthz here, while start-ninerouter.sh (n < o) has already
+    # launched 9Router and its own background subshell is configuring it - the
+    # helper's bounded --boot wait covers 9Router's readiness and degrades to a
+    # warning if it never answers.
     if [ -x /usr/local/bin/add-ninerouter-provider ]; then
         echo "[start-omniroute] Wiring 9Router into OmniRoute as a provider..."
         if /usr/local/bin/add-ninerouter-provider --boot; then

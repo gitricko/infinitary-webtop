@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # add-ninerouter-provider.sh — register the local 9Router as an
-# OpenAI-Compatible provider in OmniRoute and wire its free `oc/` models
-# into OmniRoute's `auto-fastest` combo.
+# OpenAI-Compatible provider in OmniRoute and wire its `auto-fastest`
+# COMBO into OmniRoute's `auto-fastest` combo as a single model entry.
 #
 # Modeled on the minions add-tailscale-provider.sh helper (same API
 # sequence, same idempotency discipline), specialized for THIS container's
@@ -19,11 +19,13 @@ set -euo pipefail
 #      → GET/POST /api/providers
 #   3. Activate the connection (it is created inactive).
 #      → PUT /api/providers/<id>
-#   4. Import every model of 9Router's own `auto-fastest` combo into the
-#      provider's model list (the ids in docker/9router-models.json —
-#      read live from 9Router's combo so an upstream sync never drifts).
-#      → POST /api/provider-models (per model, best-effort)
-#   5. Append those models (as ninerouter/<id>) to OmniRoute's existing
+#   4. Import the combo model `auto-fastest` itself into the provider's
+#      model list. 9Router's OpenAI-compatible API routes a request for
+#      `auto-fastest` through its OWN combo (verified live: the request
+#      completes with a concrete free model), so ONE entry is enough —
+#      9Router fans out to its member models itself. No per-model import.
+#      → POST /api/provider-models
+#   5. Append `ninerouter/auto-fastest` to OmniRoute's existing
 #      `auto-fastest` combo. Append, never duplicate; the combo must
 #      already exist — this helper never creates one.
 #      → GET /api/combos + PUT /api/combos/<id>
@@ -257,48 +259,32 @@ else:
     print(f"[3] connection {conn_id} activated")
 
 # ---------------------------------------------------------------------------
-# 4. Collect the models: 9Router's OWN auto-fastest combo, live. The combo
-#    is what docker/9router-models.json configures (start-ninerouter.sh
-#    recreates it from that file on every boot), so reading it live keeps
-#    this helper in step with an upstream model sync without a second
-#    source of truth. Fall back to 9Router's /v1/models `oc/` ids only if
-#    the combo cannot be read.
+# 4. Import the combo model itself. 9Router's /v1/chat/completions routes a
+#    request for `auto-fastest` through its own combo (verified live), so one
+#    entry replaces the whole per-model fan-out — 9Router picks the member.
 # ---------------------------------------------------------------------------
-models = []
-combo_res, combo_code, _ = nr("GET", "/api/combos")
-if combo_code == 200 and isinstance(combo_res, dict):
-    for c in combo_res.get("combos", []):
-        if c.get("name") == "auto-fastest":
-            models = [m if isinstance(m, str) else m.get("model") or m.get("id") for m in (c.get("models") or [])]
-            models = [m for m in models if isinstance(m, str) and m]
-            break
-if not models:
-    # Fallback: OpenAI-shaped model list. 9Router's own combo models carry
-    # the `oc/` provider prefix, which IS the upstream id 9Router serves.
-    v1res, v1code, _ = nr("GET", "/v1/models")
-    if v1code == 200 and isinstance(v1res, dict):
-        models = [m.get("id") for m in (v1res.get("data") or [])
-                  if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].startswith("oc/")]
-if not models:
-    warn("could not read any models from 9Router (combo or /v1/models) — skipping the wiring")
-    sys.exit(0)
-print(f"[4] {len(models)} models from 9Router's auto-fastest: {', '.join(models)}")
-
+COMBO_MODEL = "auto-fastest"
+print(f"[4] import combo model '{COMBO_MODEL}' into provider '{NAME}'")
 if not DRY:
-    for m in models:
-        res, code, raw = omni("POST", "/api/provider-models", {"provider": node_id, "modelId": m})
-        if code not in (200, 201):
-            # Best-effort per model: a single rejected import (e.g. an id the
-            # server no longer accepts) must not abort the whole wiring.
-            warn(f"import of '{m}' failed (HTTP {code}): {raw[:200]}")
-        else:
-            print(f"    imported: {m}")
+    res, code, raw = omni("POST", "/api/provider-models", {"provider": node_id, "modelId": COMBO_MODEL})
+    if code not in (200, 201):
+        print(f"[add-ninerouter-provider] ERROR: step 4 failed (HTTP {code}): {raw[:400]}")
+        sys.exit(1)
+    print(f"    imported: {COMBO_MODEL}")
 
 # ---------------------------------------------------------------------------
-# 5. APPEND the models to OmniRoute's existing auto-fastest combo
+# 5. APPEND the combo model to OmniRoute's existing auto-fastest combo
 #    (append, never duplicate; never create the combo).
+#
+#    Upgrade path: earlier builds of this helper appended one entry PER
+#    9Router member model (ninerouter/oc/*-free, ...). Those are now folded
+#    into the single combo entry: any pre-existing ninerouter/<member>
+#    entries are dropped from the list in the same PUT that adds
+#    ninerouter/auto-fastest, so a re-run converges an old container to the
+#    one-entry shape without a second pass.
 # ---------------------------------------------------------------------------
 COMBO = "auto-fastest"
+full = f"{NAME}/{COMBO_MODEL}"
 combinations, gcode, _ = omni("GET", "/api/combos")
 combo = None
 if gcode == 200 and isinstance(combinations, dict):
@@ -310,26 +296,39 @@ if combo is None:
     warn(f"combo '{COMBO}' does not exist in OmniRoute — refusing to create it; re-run once start-omniroute.sh has created it")
     sys.exit(0)
 
-existing = combo.get("models", [])
-added = 0
-new_models = list(existing)
-for m in models:
-    full = f"{NAME}/{m}"
-    if any((mm.get("model") == full) for mm in new_models):
-        continue
-    new_models.append({
-        "id": f"{COMBO}-model-{NAME}-{m}".replace(":", "-").replace("/", "-").replace(" ", "-"),
-        "kind": "model",
-        "model": full,
-        "providerId": node_id,
-        "weight": 0,
-    })
-    added += 1
+# Entries belonging to THIS provider (by node id or by the `<name>/` model
+# prefix) are rebuilt from scratch each run: the single combo entry is
+# (re)appended at the end, and any legacy per-model entry from an earlier
+# build (ninerouter/oc/*-free, ...) is folded away in the same PUT. The
+# current entry itself is NOT "legacy" - otherwise every re-run would drop
+# and re-add it and never report the no-op.
+legacy_prefix = f"{NAME}/"
+def is_legacy(m):
+    return (str(m.get("model", "")).startswith(legacy_prefix)
+            or m.get("providerId") == node_id) and m.get("model") != full
+kept = [m for m in (combo.get("models") or []) if not is_legacy(m)]
+removed_legacy = sum(1 for m in (combo.get("models") or []) if is_legacy(m))
+has_entry = any((m.get("model") == full) for m in kept)
 
-if added == 0:
-    print(f"[5] combo '{COMBO}' already contains all {NAME} models (no-op)")
-elif DRY:
-    print(f"[5] combo '{COMBO}': would append {added} models -> {len(new_models)} total")
+if removed_legacy == 0 and has_entry:
+    print(f"[5] combo '{COMBO}' already contains {full} (no-op)")
+    sys.exit(0)
+
+entry = {
+    "id": f"{COMBO}-model-{NAME}-{COMBO_MODEL}".replace(":", "-").replace("/", "-").replace(" ", "-"),
+    "kind": "model",
+    "model": full,
+    "providerId": node_id,
+    "weight": 0,
+}
+new_models = kept + [entry]
+if removed_legacy:
+    action = "replaced legacy per-model entries with"   # fold + (re)append in one PUT
+else:
+    action = "appending"
+
+if DRY:
+    print(f"[5] combo '{COMBO}': would {action} {full} -> {len(new_models)} total (dropped {removed_legacy} legacy entries)")
 else:
     cid = combo.get("id")
     payload = {
@@ -343,7 +342,7 @@ else:
     if code not in (200, 201):
         print(f"[add-ninerouter-provider] ERROR: step 5 failed (HTTP {code}): {raw[:400]}")
         sys.exit(1)
-    print(f"[5] combo '{COMBO}': appended {added} models -> {len(new_models)} total")
+    print(f"[5] combo '{COMBO}': {action} {full} -> {len(new_models)} total (dropped {removed_legacy} legacy entries)")
 
 if not DRY:
     print(f"[add-ninerouter-provider] OK  provider '{NAME}' -> {NR_BASE}/v1 wired into OmniRoute combo '{COMBO}' (node={node_id}, conn={conn_id})")
