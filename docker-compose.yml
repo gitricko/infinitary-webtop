@@ -14,8 +14,9 @@ services:
       # Optional: for reverse proxies
       - SUBFOLDER=/
       # Seed-gate bound (seconds) for the Infinitary data seed: the seed runs
-      # only once OmniRoute is PROVEN (healthz + a real completion). CI sets
-      # this to 5 to exercise the unseeded path deterministically.
+      # only once OmniRoute is PROVEN (healthz + a real completion). Not
+      # proven in time: the app runs unseeded and `seed-infinitary-data`
+      # seeds it later - no restart needed.
       - INF_SEED_GATE_ATTEMPTS=${INF_SEED_GATE_ATTEMPTS:-300}
 
     volumes:

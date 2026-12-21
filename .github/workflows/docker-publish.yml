@@ -103,25 +103,17 @@ jobs:
           CONTAINER_NAME="infinitary-webtop"
 
           # Start container like how it is used - DevProd Parity
-          # INF_SEED_GATE_ATTEMPTS=5: CI proves the UNSEEDED path (gate expires
-          # in 5s, app starts unseeded, diagnosis logged) regardless of the
-          # free-tier pool's state; the seeded path is asserted via the
-          # seed-infinitary-data helper below instead.
-          # Passed EXPLICITLY through make + docker compose: `make start` runs
-          # docker compose as a subcommand, and run 50906590516 proved the
-          # container never sees a shell-exported var (the boot log read
-          # "bound 300s" - the compose default - because compose interpolates
-          # ${INF_SEED_GATE_ATTEMPTS} into the container env at project load).
-          NO_LOGS=1 DOCKER_URI=infinitary-webtop:test INF_SEED_GATE_ATTEMPTS=5 make start
+          # The boot gate runs on its default 300s bound - no override here.
+          # The verdict assertion (step 4) POLLS for up to bound+180s, so the
+          # test never races the gate, and the expected CI outcome is
+          # deterministic on any pool weather: the exhausted free pool keeps
+          # the gate unproven, 'router not proven within 300s' lands, the app
+          # runs unseeded, and the helper below exits 1 with the concrete 429.
+          NO_LOGS=1 DOCKER_URI=infinitary-webtop:test make start
 
           # Wait for the webtop GUI and code-server to serve, then assert HTTP 200
           # on both (a 404/500 fails; a dead code-server fails the 8888 check).
           echo "=== Waiting for Webtop and code-server to become healthy ==="
-          # The CI boot proves the UNSEEDED path deterministically: the seed
-          # gate gets a 5s bound (INF_SEED_GATE_ATTEMPTS via the container env
-          # below), so it expires long before the free-tier pool's mood can
-          # matter - weather is not code. The seeded path is proven separately
-          # by the seed-infinitary-data helper assertion below.
           for i in $(seq 1 120); do
             CODE3000=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:3000 | tr -d '[:space:]')
             CODE8888=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://localhost:8888 | tr -d '[:space:]')
@@ -320,23 +312,10 @@ jobs:
             || { echo "FAIL: /opt/infinitary-seed/accounts/registry.json is missing from the image"; exit 1; }
 
           SEED_ACCT="/config/.config/infinitary/accounts/fm-custom-0000000000000001/acct_0000000000000001/custom-auth.json"
-          # The seeded store is present ONLY when the gate proved the router.
-          # This CI boot runs with a 5s gate bound, so the honest assertion is
-          # the UNSEEDED contract: no store, and the gate's expiry diagnosis in
-          # the app log. (Under the old contract this step demanded the store
-          # at boot; under the seed-gate contract an unproven router seeds
-          # NOTHING on purpose - asserting seeded files here would be asserting
-          # the free pool's weather, not the code.)
-          if docker exec -u abc "$CONTAINER_NAME" test -f "$SEED_ACCT"; then
-            echo "WARN: a store is present although the 5s CI gate bound could not have proved the router - checking the gate log"
-            if ! docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' | grep -q 'OmniRoute PROVEN'; then
-              echo "FAIL: store present WITHOUT a proof line - the gate seeded without proving"
-              exit 1
-            fi
-            echo "OK: store present and the gate log shows the proof"
-          else
-            echo "OK: unseeded path - no store installed while the router is unproven (the new contract)"
-          fi
+          # The store check moved AFTER the gate verdict: the boot gate runs on
+          # its 300s bound (step 4 below) and only then is a store present-or-
+          # absent meaningful. Asserting it earlier (run 50906590516) raced the
+          # gate and asserted on a verdict that could not exist yet.
           OWNER=$(docker exec "$CONTAINER_NAME" stat -c '%u' /config/.config/infinitary 2>/dev/null || echo missing)
           ABC_UID=$(docker exec "$CONTAINER_NAME" id -u abc)
           if [ "$OWNER" = "missing" ] || [ "$OWNER" = "$ABC_UID" ]; then
@@ -398,30 +377,65 @@ jobs:
           fi
           echo "Boot log audit passed: all init scripts exited 0, self-check not in the init path, init completed."
 
-          # 4. THE SEED GATE on the CI boot: this boot runs with
-          #    INF_SEED_GATE_ATTEMPTS=5, so the gate MUST expire and log the
-          #    unseeded diagnosis (unless the free pool happens to answer a
-          #    real completion within 5s - then the seeded path ran, which is
-          #    also correct). Either way the gate must have LOGGED its verdict
-          #    in the app log; assert that, and assert the store/rows contract
-          #    matches the verdict. (Do NOT assert PROVEN or seeded files as
-          #    required: whether the free-tier pool answers is weather, not
-          #    code - see the helper assertion below for the seeded path.)
-          cat /tmp/infinitary-supervisor.ci.log /tmp/infinitary.ci.log > /tmp/infinitary-gate.log 2>/dev/null || true
-          if grep -q 'OmniRoute PROVEN' /tmp/infinitary-gate.log; then
-            echo "OK: the gate proved the router within the CI bound - the seeded path ran"
-            grep -E 'OmniRoute PROVEN|router proven - seeding|connection store installed|settings rows applied' /tmp/infinitary-gate.log | head -8 || true
-            if ! grep -q -- '--no-accounts: installed the account store' /tmp/infinitary-gate.log; then
-              echo "FAIL: the gated boot seed did not report the account-store install - the store is what makes the container pre-configured"
+          # 4. THE SEED GATE on the CI boot: poll the app log for the gate's
+          #    verdict for up to bound+180s (the gate's own 300s bound plus
+          #    margin - an assertion that greps once cannot outrun a bound it
+          #    started next to; runs 50906590516/50908867530 raced exactly
+          #    that way). Deterministic on any pool weather: PROVEN within the
+          #    bound means the seeded path ran; expiry means the app runs
+          #    unseeded with the recovery diagnosis logged. Either way a
+          #    verdict MUST land; "no verdict at all" fails.
+          GATE_VERDICT=""
+          for i in $(seq 1 48); do
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.ci.log || true
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/infinitary-supervisor.ci.log || true
+            cat /tmp/infinitary-supervisor.ci.log /tmp/infinitary.ci.log > /tmp/infinitary-gate.log 2>/dev/null || true
+            if grep -q 'OmniRoute PROVEN' /tmp/infinitary-gate.log; then
+              GATE_VERDICT=proven; break
+            fi
+            if grep -q 'router not proven within' /tmp/infinitary-gate.log; then
+              GATE_VERDICT=expired; break
+            fi
+            if [ "$i" -eq 1 ]; then
+              grep 'seed gate starting' /tmp/infinitary-gate.log || echo "WARN: no gate heartbeat - the gate subshell may not have run"
+            fi
+            sleep 10
+          done
+          case "$GATE_VERDICT" in
+            proven)
+              echo "OK: the gate proved the router within the bound - the seeded path ran"
+              grep -E 'OmniRoute PROVEN|router proven - seeding|connection store installed|settings rows applied' /tmp/infinitary-gate.log | head -8 || true
+              if ! grep -q -- '--no-accounts: installed the account store' /tmp/infinitary-gate.log; then
+                echo "FAIL: the gated boot seed did not report the account-store install - the store is what makes the container pre-configured"
+                exit 1
+              fi
+              ;;
+            expired)
+              echo "OK: the gate expired on its bound and logged the unseeded diagnosis:"
+              grep 'router not proven within' /tmp/infinitary-gate.log | head -2 || true
+              ;;
+            *)
+              echo "FAIL: the seed gate logged no verdict within bound+180s (neither PROVEN nor 'router not proven') - see /tmp/infinitary.log in the boot-logs artifact"
+              tail -20 /tmp/infinitary-gate.log || true
+              exit 1
+              ;;
+          esac
+
+          # The store contract matches the verdict (moved here from the
+          # headless-config step: only after the verdict exists is a store
+          # present-or-absent meaningful).
+          if [ "$GATE_VERDICT" = proven ]; then
+            if docker exec -u abc "$CONTAINER_NAME" test -f "$SEED_ACCT"; then
+              echo "OK: the gate proved the router and the store is installed in abc's data folder"
+            else
+              echo "FAIL: the gate proved the router but the store is not in the data folder"
               exit 1
             fi
-          elif grep -q 'router not proven within' /tmp/infinitary-gate.log; then
-            echo "OK: the gate expired on its bound and logged the unseeded diagnosis:"
-            grep 'router not proven within' /tmp/infinitary-gate.log | head -2 || true
-          else
-            echo "FAIL: the seed gate logged no verdict at all (neither PROVEN nor 'router not proven') - see /tmp/infinitary.log in the boot-logs artifact"
-            tail -20 /tmp/infinitary-gate.log || true
+          elif docker exec -u abc "$CONTAINER_NAME" test -f "$SEED_ACCT"; then
+            echo "FAIL: store present WITHOUT a proof line - the gate seeded without proving"
             exit 1
+          else
+            echo "OK: unseeded path - no store installed while the router is unproven (the new contract)"
           fi
 
           # 4a. The app must have ACCEPTED its own data folder. The seed used
@@ -560,7 +574,7 @@ jobs:
               console.log(row ? row.value : \"ABSENT\");
               db.close();
             " 2>/dev/null' || true)"
-          if grep -q 'OmniRoute PROVEN' /tmp/infinitary-gate.log; then
+          if [ "$GATE_VERDICT" = proven ]; then
             if echo "$ROWS_PROBE" | grep -q 'fm-custom-0000000000000001'; then
               echo "OK: the gate proved the router and the settings rows landed"
             else
