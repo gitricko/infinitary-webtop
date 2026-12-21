@@ -64,15 +64,19 @@
 # foreground wait for OmniRoute's /healthz here could NEVER succeed on a cold
 # boot: it burned its full 180 s budget on every fresh container (the captain's
 # host boot log: "WARNING: OmniRoute did not answer within 180 s") while
-# start-sshd/start-tailscale stood behind it. The wait is gone; everything that
-# depended on the router being up moved INTO the backgrounded supervisor half
-# below, where a bounded, non-fatal probe costs the boot nothing.
-# What the old wait was FOR, and where it lives now:
-#   - the app's first-boot connection check should find a live router: the
-#     supervisor probes /healthz in the background and only records
-#     omni-route-up once the router answers; the app's own check and any later
-#     pass see it there. A container with no OmniRoute still boots - the
-#     connection just comes up unchecked (self-check reports it, as before).
+# start-sshd/start-tailscale stood behind it. The wait is gone; the router
+# proof lives in the BACKGROUNDED supervisor half below, where a bounded probe
+# costs the boot nothing.
+# What the old wait was FOR, and where it lives now (ROUTER-GATE contract):
+#   - Infinitary runs only on a PROVEN router: the seeded connection points at
+#     OmniRoute's auto-fastest combo, so the supervisor PROVES the router
+#     (docker/omniroute-gate.sh: /healthz 200 AND a real completion through
+#     the combo) BEFORE the app's first open. On proof it records the
+#     omni-route-up marker (now meaning PROVEN) and lets the app run; on
+#     bound expiry it stops TERMINALLY - the same rc=65 discipline: no
+#     crash-looping a useless app, a loud diagnosis in the log, and the
+#     recovery helper (/usr/local/bin/start-infinitary) named. The app's own
+#     data is never touched on that path.
 #   - the seeded rows landing in the DB: applied by the background row-applier
 #     once the app has migrated its schema (unchanged behaviour, still
 #     idempotent, still asserted in CI by reading firstmate-model back out).
@@ -119,7 +123,12 @@ fi
 
 echo "[start-infinitary] Starting Infinitary (windowless run, source build)..."
 
-runuser -l abc <<'EOF'
+# -w INF_OMNI_GATE_ATTEMPTS: runuser resets the environment by default, so an
+# operator-tuned gate bound (the negative CI test sets it via compose
+# environment:) would never reach the supervisor below without the whitelist.
+# (The seed call above needs no whitelist: runuser rejects a whitelisted name
+# its command line does not reference, and the seed command never uses it.)
+runuser -l abc -w INF_OMNI_GATE_ATTEMPTS <<'EOF'
 source /custom-cont-init.d/common.sh || exit 1
 
 # Keep the Electron state dir owned by abc (the first run creates it).
@@ -141,10 +150,13 @@ INF_ROWS_APPLIED="/tmp/infinitary-rows-applied"
 # create the schema before giving up. The app migrates on its first open, which
 # takes seconds; this is generous.
 INF_ROWS_WAIT_ATTEMPTS="${INF_ROWS_WAIT_ATTEMPTS:-120}"
-# How long the OmniRoute watcher (below) waits for the router before recording
-# that it never came up in this container's life. Non-fatal by design: a
-# container with no OmniRoute just never writes the marker.
-INF_OMNI_WATCH_ATTEMPTS="${INF_OMNI_WATCH_ATTEMPTS:-180}"
+# ROUTER GATE: how long the backgrounded proof loop waits for OmniRoute to be
+# PROVEN (1s steps) before the supervisor's terminal stop. Generous by design:
+# the proof runs BEFORE the app's first open and the lsio init starts this
+# script (i) before start-omniroute.sh (o), so on a cold boot the bound covers
+# OmniRoute's own startup, the fresh-init combo create, and the provider
+# wiring. Env-tunable; shared with /usr/local/bin/omniroute-gate.
+INF_OMNI_GATE_ATTEMPTS="${INF_OMNI_GATE_ATTEMPTS:-900}"
 INF_OMNI_MARKER="/tmp/infinitary-omni-route-up"
 
 # Fail loudly at boot (into the log) if the baked build is missing - a silent
@@ -161,7 +173,46 @@ fi
     # Single-instance guard: exit quietly if another loop already owns the lock.
     flock -n 9 || exit 0
 
+    # The router proof runs ONCE per supervisor life, before the loop: a
+    # bound expiry is a terminal stop (below), so the gate never re-burns its
+    # full bound inside the restart loop - that would read as a slow crash
+    # loop. A PROVEN router keeps the app running across app crashes as usual.
+    #
+    # ROUTER GATE (prove before you serve): the seeded connection points the
+    # first mate at OmniRoute's auto-fastest combo, so an app started against
+    # a router that cannot complete a call is a broken connection with a
+    # running process - worse than a loud stop. Prove the router BEFORE the
+    # app's first open: /healthz 200 AND a real completion through the combo
+    # (docker/omniroute-gate.sh, shared with the manual recovery helper
+    # /usr/local/bin/start-infinitary).
+    #
+    # Terminal on bound expiry, the rc=65 discipline: stop the supervisor
+    # (never crash-loop a useless app), log the exact diagnosis loudly, point
+    # at the recovery helper, and leave the app's data untouched.
+    # No `runuser` here: this subshell runs AS abc, and abc's zsh PATH does
+    # not include /usr/sbin (CI run 50551442618).
+    #
+    # The PROVEN marker (/tmp, boot hint, not user data): the gate writes it
+    # on success, so a supervisor restart (the manual helper's relaunch, or
+    # this script re-run by hand) does not re-burn the whole bound on a router
+    # already proven this container's life. The marker records a proof, never
+    # a port listen - omniroute-gate only writes it after a genuine completion
+    # through the combo.
+    if [ ! -f "$INF_OMNI_MARKER" ]; then
+        if ! OMNI_GATE_ATTEMPTS="$INF_OMNI_GATE_ATTEMPTS" OMNI_GATE_MARKER="$INF_OMNI_MARKER" \
+             OMNI_GATE_LOG="$INF_INIT_LOG" /usr/local/bin/omniroute-gate proof; then
+            echo "[start-infinitary] ERROR: ROUTER GATE FAILED - OmniRoute could not be PROVEN within ${INF_OMNI_GATE_ATTEMPTS}s (bound via INF_OMNI_GATE_ATTEMPTS)." >> "$INF_INIT_LOG"
+            echo "[start-infinitary] diagnosis (last gate line):" >> "$INF_INIT_LOG"
+            grep 'OmniRoute proof FAILED' "$INF_INIT_LOG" 2>/dev/null | tail -1 >> "$INF_INIT_LOG" || true
+            echo "[start-infinitary] The app is NOT started: serving it against a router that cannot complete a request would leave the seeded connection (auto-fastest via http://localhost:20128/v1) broken. Stopping the supervisor - not restarting into this, and no app data was touched." >> "$INF_INIT_LOG"
+            echo "[start-infinitary] Recovery: sign a provider into OmniRoute (http://localhost:20128), then run: start-infinitary" >> "$INF_INIT_LOG"
+            echo "[start-infinitary] (the helper /usr/local/bin/start-infinitary re-proves the router and (re)launches this supervisor - no container restart needed)." >> "$INF_INIT_LOG"
+            exit 1
+        fi
+    fi
+
     while true; do
+
         # Apply the settings rows once the app has created its schema.
         #
         # This has to run WHILE the app is up, not after it exits: a healthy app
@@ -177,26 +228,6 @@ fi
         # include /usr/sbin where runuser lives - the nested call failed with
         # "command not found: runuser" on every attempt (CI run 50551442618).
         #
-        # The OmniRoute watcher (the old foreground wait, now background): the
-        # app's first-boot connection check asks OmniRoute, which - filename
-        # order - starts only after this script returned. Recording "router is
-        # up" here as a marker lets the app's own check (and any later manual
-        # pass) see the router without the BOOT paying for the wait. Bounded,
-        # non-fatal, idempotent.
-        if [ ! -f "$INF_OMNI_MARKER" ]; then
-            (
-                for _ in $(seq 1 "$INF_OMNI_WATCH_ATTEMPTS"); do
-                    if curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://localhost:20128/healthz 2>/dev/null | grep -q 200; then
-                        touch "$INF_OMNI_MARKER"
-                        echo "[start-infinitary] OmniRoute (:20128) is up - the seeded connection has a live router to check against." >> "$INF_INIT_LOG"
-                        break
-                    fi
-                    sleep 1
-                done
-            ) &
-            disown 2>/dev/null || true
-        fi
-
         if [ ! -f "$INF_ROWS_APPLIED" ]; then
             (
                 for _ in $(seq 1 "$INF_ROWS_WAIT_ATTEMPTS"); do

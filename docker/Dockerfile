@@ -208,6 +208,25 @@ RUN chmod 0755 /usr/local/bin/add-ninerouter-provider /usr/local/bin/add-tailsca
     && test -x /usr/local/bin/add-tailscale-provider \
     || { echo "provider helper scripts missing or not executable" >&2; exit 1; }
 
+# The ROUTER GATE pair (README: "Infinitary runs only on a PROVEN router"):
+#   omniroute-gate           - the proof itself: /healthz 200 AND a real
+#                              completion through the auto-fastest combo
+#                              (probe_only|proof modes). NOT a boot init
+#                              script - start-infinitary.sh's backgrounded
+#                              supervisor calls it, so nothing in the init
+#                              sequence ever waits on it.
+#   start-infinitary         - the manual recovery helper (name follows the
+#                              add-tailscale-provider family pattern): run it
+#                              after signing a provider into OmniRoute and it
+#                              re-proves the router and (re)launches the
+#                              Infinitary supervisor - no container restart.
+COPY --chown=abc:abc omniroute-gate.sh /usr/local/bin/omniroute-gate
+COPY --chown=abc:abc start-infinitary-manual.sh /usr/local/bin/start-infinitary
+RUN chmod 0755 /usr/local/bin/omniroute-gate /usr/local/bin/start-infinitary \
+    && test -x /usr/local/bin/omniroute-gate \
+    && test -x /usr/local/bin/start-infinitary \
+    || { echo "router gate scripts missing or not executable" >&2; exit 1; }
+
 # ── Infinitary headless configuration (issue #11, follow-on) ──────────────
 # The image seeds Infinitary's OmniRoute connection as DATA, so a fresh
 # container starts configured instead of asking a person to type an address.

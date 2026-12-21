@@ -29,6 +29,7 @@ Each claim below carries its evidence (CI run id or file path); the docs here po
   let the PR's own CI confirm afterwards.
 - Never weaken the CI boot gates (boot-path audit, wall-time budgets, seed/rows assertions).
   They exist because of real incidents - the README's [CI boot validation (post-mortem)](../../../README.md#-ci-boot-validation-post-mortem) owns the story; deleting a gate re-opens the failure class it was written for.
+- Infinitary runs only on a PROVEN router: the supervisor proves OmniRoute (`/healthz` 200 AND a real `auto-fastest` completion, via `/usr/local/bin/omniroute-gate`) BEFORE the app's first open and stops terminally - the rc=65 discipline, loud diagnosis, no crash loop, no data touched - when the proof cannot pass. Never restore the old "app runs regardless" behavior and never weaken the positive (proof line precedes launch) or negative (broken router -> refusal, no app, no re-proof) CI gates; the manual recovery is `start-infinitary` (docker/start-infinitary-manual.sh), which shares the gate's code.
 - PRs are direct and non-draft; merging needs the human's word - delete the branch only after a merge.
 - Docs/skills-only commits do not trigger the image build (the workflow's `paths:` filter, top comment of `.github/workflows/docker-publish.yml`); that is deliberate - do not widen the filter to make a docs PR "show CI".
 
@@ -42,6 +43,7 @@ The lsio base runs every `*.sh` in `/custom-cont-init.d` at boot in filename-alp
   hermes-webtop is the reference pattern (services there are nohup'd/supervisor-looped with only short bounded verification in the foreground).
 - Filename order can put a script ahead of the very service it wants: `start-infinitary.sh` (i) always runs before `start-omniroute.sh` (o), so a foreground wait for OmniRoute's `/healthz` could never succeed on a cold boot - it burned its full 180 s bound on every fresh container while sshd/tailscale stood behind it (the init-order audit, commit `cfd4961`, is the worked example with the real stall numbers per script).
 - `[ls.io-init] done.` in the container log is the completion marker; a missing marker means the init never finished.
+- The router gate lives in the BACKGROUND half of `start-infinitary.sh`: before the app's first open, `omniroute-gate proof` (shared with the `start-infinitary` helper at `/usr/local/bin`) requires `/healthz` 200 AND a real completion through the `auto-fastest` combo - "up" means PROVEN, not listening; per-model 429s inside the combo's fallback are fine. On proof the `/tmp/infinitary-omni-route-up` marker means PROVEN; on bound expiry (`INF_OMNI_GATE_ATTEMPTS`, default 900s) the supervisor stops TERMINALLY (rc=65 discipline: loud diagnosis + helper pointer, never a crash loop, never touched app data). Recovery after signing a provider into OmniRoute: run `start-infinitary` - no container restart needed.
 
 ## The validation ladder
 
@@ -51,7 +53,8 @@ What CI already asserts (all in the boot-log audit inside the "Test Docker image
 - the seed ran at boot and its account store is present, owned by abc, with the app's store modes (0700 folders, 0600 auth);
 - the `firstmate-model` settings row actually landed in `firstmate.db` (read back through the app's own better-sqlite3);
 - no saved-data refusal ("cannot open your saved work") and no rc=65 start refusal;
-- the option-B proof: the launch line is the source-build path, the sandbox-off notice is absent, the run pid is alive (no crash loop).
+- the option-B proof: the launch line is the source-build path, the sandbox-off notice is absent, the run pid is alive (no crash loop);
+- the router-gate proof: the `OmniRoute PROVEN:` line (healthz + real completion) precedes the app's launch line in `/tmp/infinitary.log`, the PROVEN marker exists, and `start-infinitary`/`omniroute-gate` are on abc's PATH; the NEGATIVE leg is a separate CI job (`router-gate-negative`) that boots with OmniRoute's binary replaced by an inert `/bin/true` and a 25s gate bound: it must show the loud refusal + diagnosis + helper pointer, no app process, and no re-proof (crash loop).
 
 What a human/firstmate checks after a run (CI green is necessary, not sufficient):
 - download the `boot-logs-<run_id>` artifact (uploaded `if: always()`, 7-day retention) and read `container-boot.log`: every init script exited 0, no `Traceback`/`FileNotFound`, `[ls.io-init] done.` present, wall-time lines OK;

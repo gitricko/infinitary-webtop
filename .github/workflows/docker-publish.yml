@@ -358,6 +358,47 @@ jobs:
           # boot log is already pulled to the runner.)
           echo "=== Headless-config proof complete ==="
 
+          # ── ROUTER-GATE proof: the app only runs on a PROVEN router ──
+          # The supervisor proves OmniRoute (docker/omniroute-gate.sh: healthz
+          # 200 AND a real completion through the auto-fastest combo) BEFORE
+          # the app's first open. On a working router the boot log must carry
+          # the PROOF line, and it must precede the launch line - a running
+          # app that was never proven is exactly the failure class this gate
+          # exists to prevent. (The NEGATIVE side - a broken router must stop
+          # the supervisor with a loud refusal instead - is the
+          # router-gate-negative job below.)
+          echo "=== Router-gate proof: PROVEN line before the app launch ==="
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/infinitary.gate.log || true
+          PROOF_LINE="$(grep -F 'OmniRoute PROVEN:' /tmp/infinitary.gate.log | tail -1)"
+          LAUNCH_NO="$(grep -n ' starting ' /tmp/infinitary.gate.log | tail -1 | cut -d: -f1)"
+          PROOF_NO="$(grep -n 'OmniRoute PROVEN:' /tmp/infinitary.gate.log | tail -1 | cut -d: -f1)"
+          if [ -z "$PROOF_LINE" ]; then
+            echo "FAIL: no 'OmniRoute PROVEN:' line in /tmp/infinitary.log - the router was never proven, so the app must not have started"
+            tail -30 /tmp/infinitary.gate.log || true
+            exit 1
+          fi
+          echo "OK: proof line present: ${PROOF_LINE}"
+          if [ -z "$PROOF_NO" ] || { [ -n "$LAUNCH_NO" ] && [ "$PROOF_NO" -gt "$LAUNCH_NO" ]; }; then
+            echo "FAIL: the proof line does not precede the launch line (proof=${PROOF_NO:-<none>}, launch=${LAUNCH_NO:-<none>}) - the app started without a proven router"
+            exit 1
+          fi
+          echo "OK: the proof precedes the app launch (line ${PROOF_NO} < ${LAUNCH_NO:-<none>})"
+          if ! docker exec "$CONTAINER_NAME" test -f /tmp/infinitary-omni-route-up; then
+            echo "FAIL: the PROVEN marker /tmp/infinitary-omni-route-up is absent after a successful proof"
+            exit 1
+          fi
+          echo "OK: the PROVEN marker is in place"
+          # The manual recovery helper must ship on abc's PATH, like the
+          # provider helpers (README: 'Infinitary runs only on a PROVEN
+          # router' - the recovery recipe is start-infinitary).
+          if docker exec -u abc "$CONTAINER_NAME" sh -c 'command -v start-infinitary && command -v omniroute-gate'; then
+            echo "OK: the router-gate helper pair is on abc's PATH (/usr/local/bin)"
+          else
+            echo "FAIL: start-infinitary / omniroute-gate are not on abc's PATH"
+            exit 1
+          fi
+          echo "=== Router-gate proof complete ==="
+
           # ── BOOT-PATH gate: the boot log itself must show a healthy boot ──
           # End-state probes above can pass even when the boot path was broken
           # (CI run 50098951417: self-check.sh ran as an init script, blocked
@@ -697,6 +738,170 @@ jobs:
         with:
           name: boot-logs-${{ github.run_id }}
           path: /tmp/boot-logs/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # ── NEGATIVE router-gate test: a boot with a deliberately BROKEN OmniRoute
+  # must show the loud refusal + diagnosis + supervisor stop - NOT a running
+  # app and NOT a crash loop ──
+  #
+  # The positive gate (build-test) proves the app only starts on a PROVEN
+  # router; this job proves the other half of the contract: when the proof can
+  # never pass, the supervisor stops terminally (the rc=65 discipline) instead
+  # of serving a broken connection.
+  #
+  # How the router is broken: an init-time bind-mount of an inert /bin/true
+  # over /usr/local/bin/omniroute serves nothing on :20128, so OmniRoute's own
+  # supervisor crash-loops on a no-op and its /healthz never answers - the
+  # "OmniRoute did not start" boot the captain hit. The gate bound is shrunk
+  # with INF_OMNI_GATE_ATTEMPTS=25 (env flows through start-infinitary.sh's
+  # runuser heredoc) so the terminal stop lands ~30s into the boot instead of
+  # after the 900s default. Everything else about the boot is stock.
+  router-gate-negative:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          preinstalled-runtimes: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          swap-storage: true
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Docker image
+        run: |
+          docker build -f ./docker/Dockerfile -t infinitary-webtop:test ./docker
+
+      - name: Boot with a broken OmniRoute and assert the gate refuses
+        run: |
+          CONTAINER_NAME="infinitary-webtop-neg"
+
+          # A compose override that (a) shrinks the gate bound and (b) replaces
+          # the OmniRoute binary with an inert /bin/true at init time. The bind
+          # mount is absolute (/bin/true exists on every runner), so OmniRoute's
+          # own supervisor crash-loops on a no-op and :20128/healthz never
+          # answers - the "OmniRoute did not start" boot the captain hit. The
+          # gate bound drops to 25s (INF_OMNI_GATE_ATTEMPTS flows through
+          # start-infinitary.sh's runuser heredoc) so the terminal stop lands
+          # ~30s into the boot instead of after the 900s default.
+          cat > /tmp/omniroute-broken.yml <<'YAML'
+          services:
+            infinitary-webtop:
+              container_name: infinitary-webtop-neg
+              environment:
+                - INF_OMNI_GATE_ATTEMPTS=25
+              volumes:
+                - /bin/true:/usr/local/bin/omniroute
+          YAML
+
+          # A distinct named volume so this boot is fresh AND cannot collide
+          # with anything else on the runner.
+          PUID=$(id -u) PGID=$(id -g) DOCKER_URI=infinitary-webtop:test \
+            docker compose -p infinitary-neg \
+              -f docker-compose.yml -f /tmp/omniroute-broken.yml \
+              --env-file /dev/null up -d 2>&1 | tail -5
+
+          # The gate bound is 25s; give the whole refusal 240s (OmniRoute's own
+          # startup attempts + the supervisor's proof loop + the stop lines).
+          echo "=== Waiting for the router-gate refusal ==="
+          NEG_LOG=/tmp/neg-infinitary.log
+          REFUSED=0
+          for i in $(seq 1 48); do
+            # docker exec CAN fail while the container is still mid-init
+            # (infinitary.sh's gate runs inside the lsio init sequence): keep
+            # polling instead of letting a failed exec end the step.
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > "$NEG_LOG" 2>/dev/null || : > "$NEG_LOG"
+            if grep -q 'ROUTER GATE FAILED' "$NEG_LOG"; then
+              REFUSED=1
+              echo "refusal recorded after $((i * 5))s"
+              break
+            fi
+            sleep 5
+          done
+          if [ "$REFUSED" -ne 1 ]; then
+            echo "FAIL: the supervisor never recorded the router-gate refusal"
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' || true
+            docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' || true
+            docker logs "$CONTAINER_NAME" 2>&1 | tail -60 || true
+            exit 1
+          fi
+
+          echo "--- refusal lines ---"
+          grep -E 'ROUTER GATE FAILED|diagnosis|NOT started|Recovery:|omniroute-gate|OmniRoute proof FAILED' "$NEG_LOG" || true
+
+          # 1. The loud refusal + diagnosis + helper pointer are all present.
+          grep -q 'diagnosis' "$NEG_LOG" || { echo "FAIL: no diagnosis line"; exit 1; }
+          grep -q 'Recovery: sign a provider into OmniRoute' "$NEG_LOG" || { echo "FAIL: no recovery-helper pointer"; exit 1; }
+          grep -q '/usr/local/bin/start-infinitary' "$NEG_LOG" || { echo "FAIL: the log does not name the helper path"; exit 1; }
+          grep -q 'OmniRoute proof FAILED' "$NEG_LOG" || { echo "FAIL: the gate's own diagnosis line is missing"; exit 1; }
+          echo "OK: loud refusal + diagnosis + recovery pointer recorded"
+
+          # 2. NOT a running app: no PROVEN line, no marker, no launch after the
+          #    refusal.
+          if grep -q 'OmniRoute PROVEN:' "$NEG_LOG"; then
+            echo "FAIL: a broken router still produced a PROVEN line"; exit 1
+          fi
+          if docker exec "$CONTAINER_NAME" test -f /tmp/infinitary-omni-route-up; then
+            echo "FAIL: the PROVEN marker exists on a broken router"; exit 1
+          fi
+          LAUNCH_NO="$(grep -n ' starting ' "$NEG_LOG" | tail -1 | cut -d: -f1)"
+          REFUSE_NO="$(grep -n 'ROUTER GATE FAILED' "$NEG_LOG" | head -1 | cut -d: -f1)"
+          if [ -n "$LAUNCH_NO" ] && { [ -z "$REFUSE_NO" ] || [ "$LAUNCH_NO" -gt "$REFUSE_NO" ]; }; then
+            echo "FAIL: the app launched on a broken router (launch line ${LAUNCH_NO} is at/after the refusal ${REFUSE_NO:-<none>})"
+            exit 1
+          fi
+          echo "OK: no proof, no marker, no launch - the app did not start"
+
+          # 3. NOT a crash loop: the supervisor stopped (no second proof attempt
+          #    and no electron launch/restart cycle after the refusal), and the
+          #    app process is not running.
+          sleep 30
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/neg-infinitary-2.log 2>/dev/null || : > /tmp/neg-infinitary-2.log
+          N1=$(grep -c 'OmniRoute proof still waiting' /tmp/neg-infinitary.log 2>/dev/null || true)
+          N2=$(grep -c 'OmniRoute proof still waiting' /tmp/neg-infinitary-2.log 2>/dev/null || true)
+          N1=${N1:-0}; N2=${N2:-0}
+          if [ "$N2" -gt "$N1" ]; then
+            echo "FAIL: the gate kept re-proving after the refusal (${N1} -> ${N2} wait lines) - reading as a crash loop"
+            exit 1
+          fi
+          if docker exec "$CONTAINER_NAME" sh -c 'pgrep -f "out/main/index.js" >/dev/null 2>&1'; then
+            echo "FAIL: the Infinitary app process is running on a broken router"; exit 1
+          fi
+          echo "OK: supervisor stopped cleanly - no re-proof, no app process"
+
+          # 4. App data untouched: the refusal path must not delete or move the
+          #    seeded connection (the rc=65 discipline).
+          if ! docker exec "$CONTAINER_NAME" test -f /config/.config/infinitary/accounts/registry.json; then
+            echo "FAIL: the seeded connection store was removed by the gate path"; exit 1
+          fi
+          echo "OK: app data untouched"
+
+          echo "=== Negative router-gate test passed ==="
+
+      # --- Collect + upload the negative boot's logs (always) ---
+      - name: Collect negative boot logs
+        if: always()
+        run: |
+          CONTAINER_NAME="infinitary-webtop-neg"
+          mkdir -p /tmp/neg-boot-logs
+          docker logs "$CONTAINER_NAME" > /tmp/neg-boot-logs/container-boot.log 2>&1 || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary.log 2>/dev/null' > /tmp/neg-boot-logs/infinitary.log 2>/dev/null || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/infinitary-supervisor.log 2>/dev/null' > /tmp/neg-boot-logs/infinitary-supervisor.log 2>/dev/null || true
+          docker exec "$CONTAINER_NAME" sh -c 'cat /tmp/omniroute.log 2>/dev/null' > /tmp/neg-boot-logs/omniroute.log 2>/dev/null || true
+          ls -la /tmp/neg-boot-logs/
+
+      - name: Upload negative boot logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: router-gate-negative-logs-${{ github.run_id }}
+          path: /tmp/neg-boot-logs/
           if-no-files-found: warn
           retention-days: 7
 
