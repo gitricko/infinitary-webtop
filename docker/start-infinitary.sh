@@ -153,6 +153,10 @@ fi
         # expiry: seed NOTHING and log the recovery line - the app is
         # already running and reaches its first-run gate unseeded.
         if [ ! -f "$INF_ROWS_APPLIED" ]; then
+            # Heartbeat FIRST, written directly to the CI-read log: if this
+            # line is absent from /tmp/infinitary.log, the gate subshell never
+            # ran at all (that is a different failure from a missing verdict).
+            echo "[start-infinitary] seed gate starting (bound ${INF_SEED_GATE_ATTEMPTS}s, log $INF_INIT_LOG)" >> "$INF_INIT_LOG"
             (
                 _proof_deadline=$(( $(date +%s) + INF_SEED_GATE_ATTEMPTS ))
                 source /usr/local/bin/infinitary-seed-gate

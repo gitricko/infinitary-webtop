@@ -9,6 +9,12 @@
 
 INF_GATE_URL="${INF_GATE_URL:-http://localhost:20128}"
 INF_GATE_TIMEOUT="${INF_GATE_TIMEOUT:-120}"
+# Every gate line goes to /tmp/infinitary.log (the file CI reads) through an
+# EXPLICIT redirect at the write point. Callers run inside the supervisor
+# block whose own redirects can swallow a nested subshell's stdout/stderr, so
+# the log path is hard-wired here - never rely on the caller's redirection.
+INF_GATE_LOG="${INF_GATE_LOG:-/tmp/infinitary.log}"
+gate_log() { echo "$@" >> "$INF_GATE_LOG" 2>/dev/null; }
 
 # omniroute_proof [deadline_epoch] - print one PROOF line and return 0 only
 # when the router is proven. Without a deadline it makes ONE attempt (the
@@ -26,7 +32,7 @@ omniroute_proof() {
       # PROVEN only on a well-formed completion: 2xx, JSON with choices[0].
       # A completion object carrying an `error` field is not one either.
       if [ "$code" = 200 ] && printf '%s' "$body" | jq -e '(.choices[0].message.content? // .choices[0].text? // empty) != null and .error == null' >/dev/null 2>&1; then
-        echo "[infinitary-seed-gate] OmniRoute PROVEN: healthz 200 and auto-fastest answered a real completion"
+        gate_log "[infinitary-seed-gate] OmniRoute PROVEN: healthz 200 and auto-fastest answered a real completion"
         return 0
       fi
       out="auto-fastest completion not valid (HTTP $code): $(printf '%s' "$body" | head -c 200)"
@@ -34,7 +40,10 @@ omniroute_proof() {
       out="healthz answered HTTP $code (not 200)"
     fi
     now="$(date +%s)"
-    [ "$now" -ge "$deadline" ] && { echo "[infinitary-seed-gate] not ready: $out" >&2; return 1; }
+    if [ "$now" -ge "$deadline" ]; then
+      gate_log "[infinitary-seed-gate] not ready: $out"
+      return 1
+    fi
     sleep 1
   done
 }
