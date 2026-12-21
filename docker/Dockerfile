@@ -1,6 +1,6 @@
-ARG CODE_SERVER_VERSION=4.150.0
+ARG CODE_SERVER_VERSION=4.151.0
 ARG TARGETARCH
-ARG NODE_VERSION=26.15.0
+ARG NODE_VERSION=26.15.1
 ARG NINEROUTER_VERSION=0.6.3
 ARG OMNIROUTE_VERSION=3.8.55
 # The Infinitary app, built FROM SOURCE at a pinned upstream tag (issue #11,
@@ -13,12 +13,12 @@ ARG OMNIROUTE_VERSION=3.8.55
 # Electron binary has `app.isPackaged === false` (src/main/app.ts). Pinned
 # like every dependency here; bump with `make check-deps-fix` (scripts/check-deps.sh
 # compares it against the upstream GitHub release tag) and re-bake.
-ARG INFINITARY_VERSION=0.8.19
+ARG INFINITARY_VERSION=0.8.20
 # The exact commit the tag points at (verified with `git ls-remote --tags`);
 # the clone is pinned to it and then checked, so a moved/retagged tag cannot
 # silently change what the image builds.
-ARG INFINITARY_SHA=ac237236fd452c1b22ccb0dd37105cf15c59eef2
-# The exact pnpm the upstream repo pins via packageManager at v0.8.19.
+ARG INFINITARY_SHA=205dcebba1581a0c8c33ae25cede2ed8986b27fc
+# The exact pnpm the upstream repo pins via packageManager at v0.8.20.
 ARG PNPM_VERSION=11.1.2
 
 # Stage 1: Node.js build environment
@@ -222,7 +222,7 @@ RUN chmod 0755 /usr/local/bin/add-ninerouter-provider /usr/local/bin/add-tailsca
 #     Diagnostics OFF (see below), installed at /etc/infinitary.
 #
 # WHY NOT A COPIED firstmate.db: the configured DB a person has is at a
-# schema_migrations HIGHER than the pinned tag (177 vs 68 at v0.8.19), and
+# schema_migrations HIGHER than the pinned tag (177 vs 178 at v0.8.19), and
 # assertSavedDataCompatible refuses a history it does not know - "This version
 # cannot open your saved work". Data files migrate with the app; a DB file
 # cannot.

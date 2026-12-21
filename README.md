@@ -13,13 +13,13 @@ A browser-based Ubuntu MATE desktop (LinuxServer.io webtop base) with LLM routin
     <img src="https://img.shields.io/badge/9Router-0.6.3-green?logo=npm" alt="9Router version">
   </a>
   <a href="https://github.com/infinitary-labs/infinitary-apps">
-    <img src="https://img.shields.io/badge/Infinitary-0.8.19-blue?logo=github" alt="Infinitary version">
+    <img src="https://img.shields.io/badge/Infinitary-0.8.20-blue?logo=github" alt="Infinitary version">
   </a>
   <a href="https://nodejs.org">
-    <img src="https://img.shields.io/badge/Node.js-26.15.0-brightgreen?logo=node.js" alt="Node.js version">
+    <img src="https://img.shields.io/badge/Node.js-26.15.1-brightgreen?logo=node.js" alt="Node.js version">
   </a>
   <a href="https://github.com/coder/code-server">
-    <img src="https://img.shields.io/badge/Code%20Server-4.150.0-blue?logo=code" alt="Code Server version">
+    <img src="https://img.shields.io/badge/Code%20Server-4.151.0-blue?logo=code" alt="Code Server version">
   </a>
 <!-- versions-end -->
 </p>
@@ -135,7 +135,7 @@ First-run notes:
 
   The ids are the image's own fixed values, `fm-custom-0000000000000001` / `acct_0000000000000001`. The provider id **must** match `isCustomApiProvider`'s regex (`/^fm-custom-[a-f0-9]{16}$/`, `src/shared/customApi.ts`) or the vault never attaches it and the connection silently vanishes; the account id is unvalidated. Both are chosen so they read as seeded and can never collide with a real random one. The ids are **not** part of the check fingerprint, so fixing them does not disturb proof validation.
 
-  **Why data and not a copied DB:** a configured container's DB sits at a `schema_migrations` *higher* than the pinned tag (177 vs 68 at v0.8.19), and `assertSavedDataCompatible` refuses a history it does not know — "This version cannot open your saved work". Data files migrate with the app; a DB file cannot.
+  **Why data and not a copied DB:** a configured container's DB sits at a `schema_migrations` *higher* than the pinned tag (177 vs 178 at v0.8.19; the pin now sits at 182 with v0.8.20), and `assertSavedDataCompatible` refuses a history it does not know — "This version cannot open your saved work". Data files migrate with the app; a DB file cannot.
 
   **Why the check runs on first start:** the seeded proof store is **empty** on purpose. The connection states the *server's* context (262144, OmniRoute's `context_length`) with an output limit OmniRoute does not publish (128000, typed — `assertCustomModelLimits` requires `0 < output < context`, and the app's own reader finds no `max_output_tokens` on this server). A carried-over proof would be a check made on another machine against numbers that may not match, so the app makes its own check against *this* container's OmniRoute. The lsio init runs `start-*.sh` in filename order, which puts `start-infinitary.sh` (i) **before** `start-omniroute.sh` (o) — so an earlier version waited for OmniRoute's `/healthz` in the script's foreground, and on a cold boot that wait could never succeed: it burned its full 180 s bound on every fresh container while sshd and tailscale stood behind it. The wait is **gone** (init-order audit): the supervisor probes `/healthz` in the background and records a marker once the router answers, the connection-store files are installed in the foreground (plain file copies, milliseconds), and the settings rows are applied by the background row-applier once the app's schema exists. With no OmniRoute the app still starts, its connection just comes up unchecked and `self-check` reports it as a warning.
 

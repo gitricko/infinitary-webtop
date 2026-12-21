@@ -4,7 +4,7 @@ VOLUME_NAME=infinitary-webtop-config
 BACKUP_FILE=infinitary_config_backup.tar.gz
 BACKUP_DIR=./backup
 
-.PHONY: start start-codespace stop dev docker-build colima-start colima-stop colima-delete update-image backup restore check-deps check-deps-fix seed-infinitary clean
+.PHONY: start start-codespace start-codespace-test-image stop dev docker-build colima-start colima-stop colima-delete update-image backup restore check-deps check-deps-fix seed-infinitary clean
 
 colima-start:
 	colima start --profile infinitary-webtop --cpu 6 --memory 8 --disk 100
@@ -36,6 +36,9 @@ start-codespace:
 			-f docker-compose.local.yml \
 			logs -f; \
 	fi
+
+start-codespace-test-image:
+	$(MAKE) start-codespace DOCKER_URI=ghcr.io/gitricko/infinitary-webtop:test
 
 stop:
 	docker compose down
