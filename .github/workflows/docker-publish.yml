@@ -631,6 +631,43 @@ jobs:
             exit 1
           fi
 
+          # The model-slots row must place the seeded offering in ALL FOUR
+          # difficulty slots (premium="On demand", high="Hard",
+          # medium="Normal", low="Simple") - the captain's standing posture on
+          # his working install's Models board. Same probe mechanism as
+          # firstmate-model above (read through the app's own better-sqlite3;
+          # read-only, safe against the running app).
+          SLOTS_PROBE="$(docker exec -u abc "$CONTAINER_NAME" sh -c '
+            NODE_PATH="$(dirname /opt/infinitary/node_modules/better-sqlite3)" \
+            node -e "
+              const Database = require(\"/opt/infinitary/node_modules/better-sqlite3\");
+              const db = new Database(\"/config/.config/infinitary/firstmate.db\", { readonly: true });
+              const row = db.prepare(\"SELECT value FROM settings WHERE key = ?\").get(\"model-slots\");
+              console.log(row ? row.value : \"ABSENT\");
+              db.close();
+            " 2>/dev/null' || true)"
+          SLOTS_OK=1
+          for slot in premium high medium low; do
+            if ! printf '%s' "$SLOTS_PROBE" | node -e '
+              let raw = "";
+              process.stdin.on("data", (d) => (raw += d));
+              process.stdin.on("end", () => {
+                let state;
+                try { state = JSON.parse(raw); } catch { process.exit(1); }
+                const a = state?.assignments?.["fm-custom-0000000000000001/auto-fastest"];
+                process.exit(Array.isArray(a) && a.includes(process.argv[1]) ? 0 : 1);
+              });
+            ' "$slot"; then
+              echo "FAIL: the model-slots row does not place fm-custom-0000000000000001/auto-fastest in the '$slot' slot: ${SLOTS_PROBE:-<unreadable>}"
+              SLOTS_OK=0
+            fi
+          done
+          if [ "$SLOTS_OK" -eq 1 ]; then
+            echo "OK: model-slots assigns auto-fastest to all four difficulty slots (premium/high/medium/low)"
+          else
+            exit 1
+          fi
+
           # 4a-iv. ROUTER-WIRING gate: the two provider helpers must ship on
           #       abc's PATH, and the boot automation must have actually run -
           #       the backgrounded section of start-omniroute.sh (which runs on

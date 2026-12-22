@@ -118,7 +118,7 @@ The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-
 5. `start-omniroute.sh` — OmniRoute flock supervisor; first-boot initialization (healthz wait, login flip, combo) in a background subshell. On every boot (fresh or existing volume) the same backgrounded subshell also converges the router wiring: ensure `openrouter/openrouter/free` is in the `auto-fastest` combo and run `add-ninerouter-provider` (ships at `/usr/local/bin/add-ninerouter-provider`) to register 9Router as an OmniRoute provider
 6. `start-sshd.sh` — sshd on :22 (host :2222)
 7. `start-tailscale.sh` — Tailscale (login is manual)
-8. `start-infinitary.sh` — Infinitary app (source build at `/opt/infinitary`, `electron out/main/index.js run`, windowless, unpackaged) under a flock supervisor (backgrounded); foreground does only the file-copy account-store install and the launch — the OmniRoute probe and the settings-row applier run in the background
+8. `start-infinitary.sh` — Infinitary app (source build at `/opt/infinitary`, `electron out/main/index.js run`, windowless, unpackaged) under a flock supervisor (backgrounded); foreground does only the file-copy account-store install and the launch — the OmniRoute probe and the settings-row applier run in the background. Fresh containers seed `auto-fastest` into all four difficulty slots (on demand / hard / normal / simple) via the `model-slots` settings row, per the captain's standing posture.
 
 `self-check.sh` is copied to `/usr/local/bin/self-check`, NOT into `/custom-cont-init.d/`: it polls service ports for up to 600s and must only ever run post-boot (CI's boot gate), never as an init script holding up service starts. See [Boot validation](#-ci-boot-validation) below.
 
