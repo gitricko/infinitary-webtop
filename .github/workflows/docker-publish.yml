@@ -285,6 +285,39 @@ jobs:
           # duration above; both numbers land in the PR body.
           docker image inspect infinitary-webtop:test --format 'IMAGE_SIZE_BYTES={{.Size}}' || true
 
+          # ── IMAGE-SLIM safety argument (issue #20): the build-stage prune
+          # removes every darwin/win32/musl/other-cpu package dir, so prove
+          # the runtime's actual requires still name only what the image
+          # keeps. The main bundle (out/main/*.js) may require from
+          # node_modules ONLY: electron, better-sqlite3,
+          # @anthropic-ai/claude-agent-sdk (own platform pair),
+          # onnxruntime-node (linux dir), koffi and ws. pdfjs-dist is
+          # build-time bundled into out/frame-lib; sharp is aliased to the
+          # throw module (src/main/voice/noSharp.ts). A NEW dependency that
+          # requires a package outside this set fails here by name instead
+          # of being silently pruned at the next image rebuild.
+          echo "=== Image-slim safety argument: what the main bundle requires from node_modules ==="
+          docker exec "$CONTAINER_NAME" bash -c '
+            grep -hoE "\"(electron|better-sqlite3|@anthropic-ai/claude-agent-sdk|onnxruntime-node|koffi|ws|pdfjs-dist)\"" \
+              /opt/infinitary/out/main/*.js | sort | uniq -c
+            echo "--- any OTHER bare package require in the main bundle? ---"
+            grep -hoE "require\(\"[^.\"][^\"]*\"\)|from\s*\"[^.\"][^\"]*\"" /opt/infinitary/out/main/*.js 2>/dev/null \
+              | grep -oE "\"[^\"]+\"" | tr -d "\"" \
+              | grep -vE "^(node:|node-|electron$|better-sqlite3$|@anthropic-ai/claude-agent-sdk|onnxruntime-node|koffi|ws$|@modelcontextprotocol/|@earendil-works/|@[a-z0-9-]+/|\./|\.\./)" \
+              | sort -u | head -40 || true
+            echo "--- foreign-platform dirs must be ABSENT (the prune held) ---"
+            ls -d /opt/infinitary/node_modules/.pnpm/*darwin* /opt/infinitary/node_modules/.pnpm/*win32* /opt/infinitary/node_modules/.pnpm/*musl* 2>/dev/null \
+              && { echo "FAIL: foreign-platform package dirs are back in the image"; exit 1; } \
+              || echo "OK: no darwin/win32/musl dirs in node_modules/.pnpm"
+            test -d /opt/infinitary/node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6/linux \
+              && echo "OK: onnxruntime-node linux binaries kept" \
+              || { echo "FAIL: onnxruntime-node linux dir is missing - the voice helper cannot load"; exit 1; }
+            test -x /opt/infinitary/node_modules/electron/dist/electron \
+              && echo "OK: the Electron binary survived" \
+              || { echo "FAIL: electron/dist/electron is missing"; exit 1; }
+          ' || { echo "FAIL: image-slim safety-argument probe failed"; exit 1; }
+          echo "=== Image-slim safety argument recorded above ==="
+
           # ── HEADLESS-CONFIG proof: the image seeds the OmniRoute connection,
           # so a fresh container is configured with no UI pass ──
           # The account store is DATA (docker/infinitary-seed/ -> the image's

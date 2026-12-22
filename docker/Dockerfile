@@ -48,6 +48,69 @@ RUN npm install -g "pnpm@${PNPM_VERSION}" \
     && pnpm install --frozen-lockfile \
     && pnpm build \
     && rm -rf /opt/infinitary-src/.git
+
+# ── Foreign-platform prune (issue #20, finding 1) ─────────────────────────
+# The app's pnpm-workspace.yaml asks pnpm for `os: [current, darwin]` and
+# `cpu: [current, x64, arm64]` prebuilds so macOS universal builds can lipo
+# both chips together. The docker image packages nothing - it runs unpackaged
+# from this tree - so every package that is not for the BUILDING machine's
+# own OS+libc+cpu is weight the runtime can never load:
+#   1a darwin packages        (~928 MB)  - wrong OS entirely (Mach-O binaries)
+#   1b onnxruntime-node's own darwin/ and win32/ binary dirs (~166 MB) - the
+#      app's .deb packaging already strips exactly these
+#      (electron-builder.linux.yml: "!node_modules/onnxruntime-node/bin/
+#      napi-v6/{darwin,win32}/**"); this follows that established pattern
+#   1c the other-cpu linux set (~501 MB per image) - wrong cpu
+# WHY A POST-INSTALL PRUNE and not pnpm's supportedArchitectures override:
+# verified against pnpm 11.1.2's own dist (overrideSupportedArchitectures-
+# WithCLI, CLI_OPTION_NAMES = ["cpu", "libc", "os"]): the `--os=`/`--cpu=`
+# install flags only filter packages whose manifest DOES NOT declare that
+# os/cpu - every foreign-platform package here (claude-agent-sdk-darwin-*,
+# @esbuild/darwin-*, ...) declares its platform, so the flags install them
+# anyway. Pruning after `pnpm build` is the only self-contained cut; the
+# build has already finished, so nothing in the build can miss them, and the
+# runtime only ever require()s its own platform (the CI step below asserts
+# what the bundle actually requires).
+RUN set -eu; \
+    cd /opt/infinitary-src/node_modules/.pnpm; \
+    if [ "$(uname -m)" = "aarch64" ]; then other_cpu=x64; else other_cpu=arm64; fi; \
+    removed_kb=0; \
+    for d in *darwin* *win32* *musl*; do \
+      [ -d "$d" ] || continue; \
+      case "$d" in \
+        onnxruntime-node@*) continue ;; \
+      esac; \
+      # Never delete the store's own link farm: it holds relative symlinks \
+      # into every kept package's folder and deleting it dangles them all. \
+      # (An `if`, not `&& continue`: a trailing `[ ] && cmd` makes the loop \
+      # body's exit status the last command's, and `set -e` would kill the \
+      # RUN on a non-matching name.)
+      if [ "$d" = "node_modules" ]; then continue; fi; \
+      kb=$(du -sk "$d" | cut -f1); removed_kb=$((removed_kb + kb)); \
+      rm -rf -- "$d"; \
+    done; \
+    ort_dir=$(echo onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6); \
+    for sub in darwin win32; do \
+      if [ -d "$ort_dir/$sub" ]; then \
+        kb=$(du -sk "$ort_dir/$sub" | cut -f1); removed_kb=$((removed_kb + kb)); \
+        rm -rf -- "$ort_dir/$sub"; \
+      fi; \
+    done; \
+    for d in *linux-${other_cpu}*; do \
+      [ -d "$d" ] || continue; \
+      kb=$(du -sk "$d" | cut -f1); removed_kb=$((removed_kb + kb)); \
+      rm -rf -- "$d"; \
+    done; \
+    echo "[image-slim] pruned $((removed_kb / 1024)) MB of foreign-platform packages (issue #20)"; \
+    if ls -d *darwin* *win32* *musl* *linux-${other_cpu}* >/dev/null 2>&1; then \
+      echo "[image-slim] foreign-platform dirs survived the prune:" >&2; \
+      ls -d *darwin* *win32* *musl* *linux-${other_cpu}* >&2; exit 1; \
+    fi; \
+    # The dangling-link audit the app's own postinstall runs: a prune that \
+    # severed a link to a KEPT package would surface here at build time, not \
+    # as a runtime MODULE_NOT_FOUND.
+    node /opt/infinitary-src/scripts/check-installed-packages.ts; \
+    echo "[image-slim] prune verified: no darwin/win32/musl/other-cpu dirs remain, no dangling links"
 # An honest record of what the build made and how big it is (PR evidence:
 # build time is the CI job's own duration; this is the size delta).
 RUN du -sh /opt/infinitary-src/out /opt/infinitary-src/node_modules /opt/infinitary-src 2>/dev/null || true
@@ -67,6 +130,13 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 
 # CLI helpers on top of the base set. tmux and socat are deliberately NOT
 # installed (triage: no tmux in this image, nothing kept needs socat).
+# remmina is deliberately NOT installed either (issue #20, finding 3):
+# nothing in the repo referenced it - no boot script, no self-check check,
+# no CI assertion - and the webtop's remote-desktop role is served by the
+# browser on :3000 and code-server. The base image (lscr.io/linuxserver/
+# webtop:ubuntu-mate) does not carry it either (its package_versions.txt
+# lists no remmina/freerdp), so this line installed a full GTK desktop
+# application purely as dead weight.
 # git is a build-time need of the source-build stage above; it stays here too
 # because the app itself requires the system's git at run time
 # (docs/linux-packages.md "Git") - the image's own git serves the app's task
@@ -88,7 +158,7 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 # facts.packaged).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates git zsh jq net-tools iputils-ping \
-    htop ripgrep gh remmina \
+    htop ripgrep gh \
     xvfb \
     && rm -rf /var/lib/apt/lists/*
 
@@ -158,9 +228,10 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 RUN mkdir -p /var/run/tailscale /var/lib/tailscale && curl -fsSL https://tailscale.com/install.sh | sh && rm -rf /var/lib/apt/lists/*
 
 # Install pinned 9router (free LLM proxy)
-# Remove this later ---
-RUN npm install -g "wreq-js@^3.2.0" "playwright-core@^1.62.1" 
-# Remove this later ---
+# (The "Remove this later" global `wreq-js`/`playwright-core` install that
+# used to sit here is GONE - issue #20, finding 2: nothing in the repo
+# referenced either package, and omniroute carries its own nested
+# playwright-core, so the globals served no one. ~24 MB.)
 ARG NINEROUTER_VERSION
 RUN npm install -g 9router@${NINEROUTER_VERSION} && npm cache clean --force
 
