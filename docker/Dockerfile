@@ -48,6 +48,129 @@ RUN npm install -g "pnpm@${PNPM_VERSION}" \
     && pnpm install --frozen-lockfile \
     && pnpm build \
     && rm -rf /opt/infinitary-src/.git
+
+# ── Foreign-platform prune (issue #20, finding 1) ─────────────────────────
+# The app's pnpm-workspace.yaml asks pnpm for `os: [current, darwin]` and
+# `cpu: [current, x64, arm64]` prebuilds so macOS universal builds can lipo
+# both chips together. The docker image packages nothing - it runs unpackaged
+# from this tree - so every package that is not for the BUILDING machine's
+# own OS+libc+cpu is weight the runtime can never load:
+#   1a darwin packages        (~928 MB)  - wrong OS entirely (Mach-O binaries)
+#   1b onnxruntime-node's own darwin/ and win32/ binary dirs (~166 MB) - the
+#      app's .deb packaging already strips exactly these
+#      (electron-builder.linux.yml: "!node_modules/onnxruntime-node/bin/
+#      napi-v6/{darwin,win32}/**"); this follows that established pattern
+#   1c the other-cpu linux set (~501 MB) - KEPT per the captain's ruling on
+#      issue #20 comment 7909952413 ("1c i dont think it is good to remove
+#      becos we could be using arm64 linux. So keep it"): the runtime may run
+#      on arm64 linux, so both linux cpu sets stay.
+# `musl` is pruned alongside 1b (wrong libc for this glibc image); the
+# ruling did not cover it but classed 1b as good, and musl pruning is the
+# same wrong-libc strip - kept as-is.
+# WHY A POST-INSTALL PRUNE and not pnpm's supportedArchitectures override:
+# verified against pnpm 11.1.2's own dist (overrideSupportedArchitectures-
+# WithCLI, CLI_OPTION_NAMES = ["cpu", "libc", "os"]): the `--os=`/`--cpu=`
+# install flags only filter packages whose manifest DOES NOT declare that
+# os/cpu - every foreign-platform package here (claude-agent-sdk-darwin-*,
+# @esbuild/darwin-*, ...) declares its platform, so the flags install them
+# anyway. Pruning after `pnpm build` is the only self-contained cut; the
+# build has already finished, so nothing in the build can miss them, and the
+# runtime only ever require()s its own platform (the CI step below asserts
+# what the bundle actually requires).
+RUN set -eu; \
+    cd /opt/infinitary-src/node_modules/.pnpm; \
+    removed_kb=0; \
+    for d in *darwin* *win32* *musl*; do \
+      [ -d "$d" ] || continue; \
+      case "$d" in \
+        onnxruntime-node@*) continue ;; \
+      esac; \
+      # Never delete the store's own link farm: it holds relative symlinks \
+      # into every kept package's folder and deleting it dangles them all. \
+      # (An `if`, not `&& continue`: a trailing `[ ] && cmd` makes the loop \
+      # body's exit status the last command's, and `set -e` would kill the \
+      # RUN on a non-matching name.)
+      if [ "$d" = "node_modules" ]; then continue; fi; \
+      kb=$(du -sk "$d" | cut -f1); removed_kb=$((removed_kb + kb)); \
+      rm -rf -- "$d"; \
+    done; \
+    ort_dir=$(echo onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6); \
+    for sub in darwin win32; do \
+      if [ -d "$ort_dir/$sub" ]; then \
+        kb=$(du -sk "$ort_dir/$sub" | cut -f1); removed_kb=$((removed_kb + kb)); \
+        rm -rf -- "$ort_dir/$sub"; \
+      fi; \
+    done; \
+    echo "[image-slim] pruned $((removed_kb / 1024)) MB of foreign-platform packages (issue #20, findings 1a+1b)"; \
+    if ls -d *darwin* *win32* *musl* >/dev/null 2>&1; then \
+      echo "[image-slim] foreign-platform dirs survived the prune:" >&2; \
+      ls -d *darwin* *win32* *musl* >&2; exit 1; \
+    fi; \
+    # Sweep the dangling optional-platform links the prune just created. pnpm \
+    # links EVERY optional platform dependency into each needing package's \
+    # node_modules (claude-agent-sdk links all eight of its platform pairs, \
+    # @img/sharp links every platform, ...), so pruning a platform's store \
+    # dir leaves those links pointing nowhere. The app's own \
+    # check-installed-packages audit (postinstall) cannot tell those apart \
+    # from a dropped download and fails on them BY DESIGN (verified: :test \
+    # run 50939309903 died on exactly one - claude-agent-sdk-darwin-arm64). \
+    # Remove ONLY the links whose target is a pruned foreign name; never \
+    # touch a link that still resolves (a blanket -xtype l sweep would also \
+    # delete symlinks INSIDE kept packages that legitimately point at \
+    # sibling store dirs - verified against a synthetic tree). Then REQUIRE \
+    # the app's audit to pass: it still guards against a prune that severed \
+    # a link to a KEPT package. \
+    find . -xtype l \( -name '*darwin*' -o -name '*win32*' -o -name '*musl*' \) -delete; \
+    node /opt/infinitary-src/scripts/check-installed-packages.ts; \
+    echo "[image-slim] prune verified: no foreign dirs, no dangling foreign links, the app's audit passes"
+# ── Phone/release source duplication prune (issue #20, finding 4 - the ──
+# captain ruled: "Yes, remove it cos we dont need it", comment 7909952413).
+# The shipped tree carries the checkout copy of the app's source TWICE: the
+# checkout itself and, because `prebuild` runs generate-self-source.mjs, a
+# second copy at packaging/generated/self-source/ (342,184 KiB measured).
+# Nothing at runtime reads the phone-app sources (android/, ios/) or the
+# release-notes/ and docs-site/ trees - they exist for phone-app development
+# and release notes - and tests/ is never run inside the image; the issue
+# measured ~200 MB across both copies. Fixtures are KEPT: tests/fixtures is
+# runtime test data, and the self-source copy already excludes it.
+# This is done HERE, in the build stage, so both places are covered at once:
+# the checkout copy pruned below is exactly what stage 3 COPYs to
+# /opt/infinitary, and the generated copy lives inside that same tree.
+# upstream's `excludedFromSelfSource` (generate-self-source.mjs) is NOT
+# touched - that is the app repo; deleting the generated copy post-build is
+# the self-contained cut.
+# tests/ is pruned MINUS fixtures: generate-self-source already excludes
+# tests/fixtures from the self-source copy, so dropping everything else is
+# safe for both copies. Survivor guard (the 1a/1b prune's pattern): the cut
+# paths must be gone from BOTH copies, or the build names them and fails.
+RUN set -eu; \
+    prune_src_dirs() { \
+      root="$1"; \
+      [ -d "$root" ] || return 0; \
+      for sub in release-notes android ios docs-site; do \
+        if [ -e "$root/$sub" ]; then \
+          rm -rf -- "$root/$sub"; \
+        fi; \
+      done; \
+      if [ -d "$root/tests" ]; then \
+        find "$root/tests" -mindepth 1 -maxdepth 1 ! -name fixtures -exec rm -rf -- {} +; \
+      fi; \
+    }; \
+    prune_src_dirs /opt/infinitary-src; \
+    prune_src_dirs /opt/infinitary-src/packaging/generated/self-source; \
+    for root in /opt/infinitary-src /opt/infinitary-src/packaging/generated/self-source; do \
+      [ -d "$root" ] || continue; \
+      if ls -d "$root"/release-notes "$root"/android "$root"/ios "$root"/docs-site >/dev/null 2>&1; then \
+        echo "[image-slim] finding-4 paths survived in $root:" >&2; \
+        ls -d "$root"/release-notes "$root"/android "$root"/ios "$root"/docs-site >&2; exit 1; \
+      fi; \
+      leftover=$(find "$root/tests" -mindepth 1 -maxdepth 1 ! -name fixtures -print -quit 2>/dev/null || true); \
+      if [ -n "$leftover" ]; then \
+        echo "[image-slim] finding-4 tests content survived in $root: $leftover" >&2; exit 1; \
+      fi; \
+    done; \
+    echo "[image-slim] finding-4 pruned phone/release source duplication from both copies (issue #20)"
+
 # An honest record of what the build made and how big it is (PR evidence:
 # build time is the CI job's own duration; this is the size delta).
 RUN du -sh /opt/infinitary-src/out /opt/infinitary-src/node_modules /opt/infinitary-src 2>/dev/null || true
@@ -67,6 +190,10 @@ RUN GH_ARCH="${GH_ARCH:-${TARGETARCH:-amd64}}"; \
 
 # CLI helpers on top of the base set. tmux and socat are deliberately NOT
 # installed (triage: no tmux in this image, nothing kept needs socat).
+# remmina IS installed (issue #20, finding 3): the captain ruled it stays
+# ("do not remove as me (agent boss user) needs it in the webtop for remote
+# desktop/RDP" - comment 7909952413) - it is the image's remote-desktop
+# client for RDP out of the box.
 # git is a build-time need of the source-build stage above; it stays here too
 # because the app itself requires the system's git at run time
 # (docs/linux-packages.md "Git") - the image's own git serves the app's task
@@ -158,9 +285,13 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 RUN mkdir -p /var/run/tailscale /var/lib/tailscale && curl -fsSL https://tailscale.com/install.sh | sh && rm -rf /var/lib/apt/lists/*
 
 # Install pinned 9router (free LLM proxy)
-# Remove this later ---
-RUN npm install -g "wreq-js@^3.2.0" "playwright-core@^1.62.1" 
-# Remove this later ---
+# The global `wreq-js`/`playwright-core` pair STAYS here (issue #20,
+# finding 2): the captain ruled it must not be removed
+# ("do not remove this 2 package becos ninerouter needs it!" - comment
+# 7909952413) because 9Router needs these globals at runtime. The old
+# "Remove this later ---" markers are gone so no future slimming pass
+# mistakes this for dead weight again.
+RUN npm install -g "wreq-js@^3.2.0" "playwright-core@^1.62.1"
 ARG NINEROUTER_VERSION
 RUN npm install -g 9router@${NINEROUTER_VERSION} && npm cache clean --force
 

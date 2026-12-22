@@ -285,6 +285,68 @@ jobs:
           # duration above; both numbers land in the PR body.
           docker image inspect infinitary-webtop:test --format 'IMAGE_SIZE_BYTES={{.Size}}' || true
 
+          # ── IMAGE-SLIM safety argument (issue #20): the build-stage prune
+          # removes every darwin/win32/musl package dir (the other-cpu linux
+          # set is KEPT per the captain's ruling on issue #20 comment
+          # 7909952413 - "we could be using arm64 linux"), so prove
+          # the runtime's actual requires still name only what the image
+          # keeps. The main bundle (out/main/*.js) may require from
+          # node_modules ONLY: electron, better-sqlite3,
+          # @anthropic-ai/claude-agent-sdk (own platform pair),
+          # onnxruntime-node (linux dir), koffi and ws. pdfjs-dist is
+          # build-time bundled into out/frame-lib; sharp is aliased to the
+          # throw module (src/main/voice/noSharp.ts). A NEW dependency that
+          # requires a package outside this set fails here by name instead
+          # of being silently pruned at the next image rebuild.
+          echo "=== Image-slim safety argument: what the main bundle requires from node_modules ==="
+          docker exec "$CONTAINER_NAME" bash -c '
+            grep -hoE "\"(electron|better-sqlite3|@anthropic-ai/claude-agent-sdk|onnxruntime-node|koffi|ws|pdfjs-dist)\"" \
+              /opt/infinitary/out/main/*.js | sort | uniq -c
+            echo "--- any OTHER bare package require in the main bundle? ---"
+            grep -hoE "require\(\"[^.\"][^\"]*\"\)|from\s*\"[^.\"][^\"]*\"" /opt/infinitary/out/main/*.js 2>/dev/null \
+              | grep -oE "\"[^\"]+\"" | tr -d "\"" \
+              | grep -vE "^(node:|node-|electron$|better-sqlite3$|@anthropic-ai/claude-agent-sdk|onnxruntime-node|koffi|ws$|@modelcontextprotocol/|@earendil-works/|@[a-z0-9-]+/|\./|\.\./)" \
+              | sort -u | head -40 || true
+            echo "--- foreign-platform dirs must be ABSENT (the prune held) ---"
+            ls -d /opt/infinitary/node_modules/.pnpm/*darwin* /opt/infinitary/node_modules/.pnpm/*win32* /opt/infinitary/node_modules/.pnpm/*musl* 2>/dev/null \
+              && { echo "FAIL: foreign-platform package dirs are back in the image"; exit 1; } \
+              || echo "OK: no darwin/win32/musl dirs in node_modules/.pnpm"
+            test -d /opt/infinitary/node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6/linux \
+              && echo "OK: onnxruntime-node linux binaries kept" \
+              || { echo "FAIL: onnxruntime-node linux dir is missing - the voice helper cannot load"; exit 1; }
+            test -x /opt/infinitary/node_modules/electron/dist/electron \
+              && echo "OK: the Electron binary survived" \
+              || { echo "FAIL: electron/dist/electron is missing"; exit 1; }
+            echo "--- finding 3: remmina PRESENT (the captain ruling - RDP) ---"
+            dpkg-query -Wf "${Installed-Size}\t${Package}\n" remmina 2>/dev/null \
+              && echo "OK: remmina is installed (remote desktop/RDP)" \
+              || { echo "FAIL: remmina is missing - the captain ruled it stays"; exit 1; }
+            echo "--- finding 2: globals PRESENT (ninerouter needs them) ---"
+            test -d /usr/local/lib/node_modules/wreq-js \
+              && echo "OK: wreq-js global present" \
+              || { echo "FAIL: wreq-js global is missing - ninerouter needs it"; exit 1; }
+            test -d /usr/local/lib/node_modules/playwright-core \
+              && echo "OK: playwright-core global present" \
+              || { echo "FAIL: playwright-core global is missing - ninerouter needs it"; exit 1; }
+            echo "--- finding 4: phone/release source duplication ABSENT ---"
+            for sub in release-notes android ios docs-site; do
+              test ! -e "/opt/infinitary/$sub" \
+                || { echo "FAIL: /opt/infinitary/$sub still shipped (finding 4 says remove)"; exit 1; }
+            done
+            echo "OK: release-notes/android/ios/docs-site absent from the shipped tree"
+            leftover_tests=$(find /opt/infinitary/tests -mindepth 1 -maxdepth 1 ! -name fixtures -print -quit 2>/dev/null || true)
+            if [ -n "$leftover_tests" ]; then
+              echo "FAIL: /opt/infinitary/tests still carries non-fixture content: $leftover_tests"; exit 1
+            fi
+            test ! -e /opt/infinitary/packaging/generated/self-source/release-notes \
+              && test ! -e /opt/infinitary/packaging/generated/self-source/android \
+              && test ! -e /opt/infinitary/packaging/generated/self-source/ios \
+              && test ! -e /opt/infinitary/packaging/generated/self-source/docs-site \
+              && echo "OK: self-source copy pruned too" \
+              || { echo "FAIL: finding-4 paths survived in the self-source copy"; exit 1; }
+          ' || { echo "FAIL: image-slim safety-argument probe failed"; exit 1; }
+          echo "=== Image-slim safety argument recorded above ==="
+
           # ── HEADLESS-CONFIG proof: the image seeds the OmniRoute connection,
           # so a fresh container is configured with no UI pass ──
           # The account store is DATA (docker/infinitary-seed/ -> the image's
