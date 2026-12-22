@@ -223,6 +223,19 @@ fi
 # on the first read; `served-baselines` is left ABSENT on purpose - a baseline
 # is only ever written from a successful served-list read, and inventing one
 # would make the first real read report a false departure.
+#
+# `assignments` places the seeded offering in ALL FOUR difficulty slots -
+# premium ("On demand"), high ("Hard"), medium ("Normal"), low ("Simple") -
+# per the captain's standing posture on his working install's Models board
+# (Screenshot 2026-12-22: auto-fastest under every level, "Auto" reasoning on
+# each row). This is the only place that can do it: the app's own STARTER_SLOTS
+# (src/shared/modelSlots.ts) is keyed by catalog provider ids and can never
+# seed a custom connection, whose provider id is random per install. The four
+# slots are seeded as an array (the schema accepts a legacy scalar, but every
+# write persists an array). `reasoning` is deliberately ABSENT: no per-slot
+# override means each row reads "Auto" (inherit), which is what the board
+# shows - the reasoning badge on that screen comes from the app's own
+# first-run check against OmniRoute, not from seeded data.
 cat > /tmp/ivw-seed-defaults.json <<'JSON'
 {
   "routing": { "dynamicRouting": true, "pins": [] },
@@ -235,7 +248,9 @@ cat > /tmp/ivw-seed-defaults.json <<'JSON'
   },
   "model-slots": {
     "version": 1,
-    "assignments": {},
+    "assignments": {
+      "fm-custom-0000000000000001/auto-fastest": ["premium", "high", "medium", "low"]
+    },
     "seen": ["fm-custom-0000000000000001/auto-fastest"]
   },
   "appearance": { "theme": "dark", "size": 100, "washStrength": 40, "showCrewModelNames": true },
