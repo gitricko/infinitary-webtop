@@ -81,7 +81,7 @@ The primary multi-provider LLM router with auto-failover. Installed pinned (`OMN
 
 ### 📊 9Router Proxy/Dashboard — Port 7352
 
-A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINEROUTER_VERSION`) from npm, started by `docker/start-ninerouter.sh`; the `/api/health` poll, login, `requireLogin`/`requireApiKey` flip, `auto-fastest` combo recreation from `docker/9router-models.json` (free `oc/` models) and the one-shot chat smoke test (bounded, non-fatal — an upstream 429 is a warning) all run in a background subshell so they never block the boot sequence.
+A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINEROUTER_VERSION`) from npm, started by `docker/start-ninerouter.sh`; the `/api/health` poll, login, `requireLogin`/`requireApiKey` flip, `auto-fastest` combo recreation from `docker/9router-models.json` (free `oc/` models) and the one-shot chat smoke test (bounded, non-fatal — an upstream 429 is a warning) all run in a background subshell so they never block the boot sequence. Global `wreq-js`/`playwright-core` packages ship alongside (kept per the captain's ruling on issue #20 comment 7909952413: 9Router needs them at runtime).
 
 ### 🏠 Infinitary App — baked in from source, no fixed port
 
