@@ -317,7 +317,7 @@ jobs:
             test -x /opt/infinitary/node_modules/electron/dist/electron \
               && echo "OK: the Electron binary survived" \
               || { echo "FAIL: electron/dist/electron is missing"; exit 1; }
-            echo "--- finding 3: remmina PRESENT (the captain's ruling - RDP) ---"
+            echo "--- finding 3: remmina PRESENT (the captain ruling - RDP) ---"
             dpkg-query -Wf "${Installed-Size}\t${Package}\n" remmina 2>/dev/null \
               && echo "OK: remmina is installed (remote desktop/RDP)" \
               || { echo "FAIL: remmina is missing - the captain ruled it stays"; exit 1; }
