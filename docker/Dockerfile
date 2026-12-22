@@ -106,11 +106,23 @@ RUN set -eu; \
       echo "[image-slim] foreign-platform dirs survived the prune:" >&2; \
       ls -d *darwin* *win32* *musl* *linux-${other_cpu}* >&2; exit 1; \
     fi; \
-    # The dangling-link audit the app's own postinstall runs: a prune that \
-    # severed a link to a KEPT package would surface here at build time, not \
-    # as a runtime MODULE_NOT_FOUND.
+    # Sweep the dangling optional-platform links the prune just created. pnpm \
+    # links EVERY optional platform dependency into each needing package's \
+    # node_modules (claude-agent-sdk links all eight of its platform pairs, \
+    # @img/sharp links every platform, ...), so pruning a platform's store \
+    # dir leaves those links pointing nowhere. The app's own \
+    # check-installed-packages audit (postinstall) cannot tell those apart \
+    # from a dropped download and fails on them BY DESIGN (verified: :test \
+    # run 50939309903 died on exactly one - claude-agent-sdk-darwin-arm64). \
+    # Remove ONLY the links whose target is a pruned foreign name; never \
+    # touch a link that still resolves (a blanket -xtype l sweep would also \
+    # delete symlinks INSIDE kept packages that legitimately point at \
+    # sibling store dirs - verified against a synthetic tree). Then REQUIRE \
+    # the app's audit to pass: it still guards against a prune that severed \
+    # a link to a KEPT package. \
+    find . -xtype l \( -name '*darwin*' -o -name '*win32*' -o -name '*musl*' -o -name "*linux-${other_cpu}*" \) -delete; \
     node /opt/infinitary-src/scripts/check-installed-packages.ts; \
-    echo "[image-slim] prune verified: no darwin/win32/musl/other-cpu dirs remain, no dangling links"
+    echo "[image-slim] prune verified: no foreign dirs, no dangling foreign links, the app's audit passes"
 # An honest record of what the build made and how big it is (PR evidence:
 # build time is the CI job's own duration; this is the size delta).
 RUN du -sh /opt/infinitary-src/out /opt/infinitary-src/node_modules /opt/infinitary-src 2>/dev/null || true
