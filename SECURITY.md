@@ -25,7 +25,7 @@ declined, etc.
 ## SSH access: what is exposed, and how it is kept honest
 
 The container runs `sshd` on its own port `22`, published on the Docker host as
-**2222**. It is intended to be reachable only from your tailnet, your LAN, or
+**2244**. It is intended to be reachable only from your tailnet, your LAN, or
 the host itself — the operator is responsible for the network layer, exactly as
 with any other published port. What this project controls is what the daemon
 accepts once a connection arrives.

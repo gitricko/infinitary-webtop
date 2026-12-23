@@ -44,7 +44,7 @@ Open this repo in a GitHub Codespace, start the container, and you get:
 - [9Router](https://github.com/decolua/9router) free-LLM proxy on port `7352` with the `auto-fastest` combo pre-configured
 - [Infinitary](https://getinfinitary.com/downloads/) desktop app built from source at a pinned release tag and started windowless on container boot — control it from the Infinitary app on your own computer
 - zsh + oh-my-zsh default shell
-- SSH on host port `2222` — public-key auth by default, optional volume-persisted password ([setup](#🔑-ssh-access-key-and-password))
+- SSH on host port `2244` — public-key auth by default, optional volume-persisted password ([setup](#🔑-ssh-access-key-and-password))
 - Tailscale for secure remote access
 - A persistent Docker volume for config and settings
 - Boot-time health diagnostics (`self-check`) and CI that builds, boots, and tests the image on every PR
@@ -54,7 +54,7 @@ When you're ready to go production, move the same Docker setup to your own machi
 ## Prerequisites
 
 - Docker with the compose plugin, or [Colima](https://github.com/abiosoft/colima) if your host has no Docker daemon.
-- Ports `3000` (webtop GUI), `8888` (code-server), `7352` (9Router), `20128` (OmniRoute), and `2222` (SSH) free on the host.
+- Ports `3000` (webtop GUI), `8888` (code-server), `7352` (9Router), `20128` (OmniRoute), and `2244` (SSH) free on the host.
 
 ## Build and run
 
@@ -104,7 +104,7 @@ The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the ima
 
 Why from source: the packaged `.deb`'s launcher adds `--no-sandbox` where Chromium's sandbox cannot start (an unprivileged container), and the packaged app then shows the “Infinitary cannot turn its sandbox on here” dialog. An **unpackaged run from source never asks** — the app's startup check (`src/main/linuxStartup.ts`) only fires for packaged runs — so building from source and launching unpackaged makes the dialog structurally impossible, independent of container capabilities. A source build also has no in-place updater: the pin in the Dockerfile *is* the version control (bump via `make check-deps-fix`, rebuild — the distro-package way, with no stub needed).
 
-On container boot, `docker/start-infinitary.sh` starts that build windowless — `node_modules/electron/dist/electron out/main/index.js run --no-sandbox`, the unpackaged-run launch (`run` is the app's headless command, docs: “A computer with no screen”) — under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. `--no-sandbox` is still passed on purpose: Chromium's own sandbox (not the dialog) cannot start in an unprivileged container, and the windowless run reports sandbox-off and runs anyway. Its state lives in `~/.config/infinitary` (Electron's XDG data dir; `~` is the persistent `/config` volume in this image) — the **same data folder the installed app opens** (docs: saved-data-compatibility — a run from source and the installed app share `<appData>/infinitary`, and the source run keeps a rollback copy of the record in `before-source-run/` when the build changes how it is saved) — so sign-ins and saved work survive restarts and image upgrades, and carry over from a `.deb`-run container on the same volume.
+On container boot, `docker/start-infinitary.sh` starts that build windowless — `node_modules/electron/dist/electron out/main/index.js run --no-sandbox`, the unpackaged-run launch (`run` is the app's headless command, docs: “A computer with no screen”) — under a flock-guarded keep-alive supervisor (same shape as OmniRoute's) so it never blocks boot and survives crashes. `--no-sandbox` is still passed on purpose: Chromium's own sandbox (not the dialog) cannot start in an unprivileged container, and the windowless run reports sandbox-off and runs anyway. Its state lives in `~/.config/infinitary` (Electron's XDG data dir; `~` is the persistent `/config` volume in this image) — the **same data folder the installed app opens** (docs: saved-data-compatibility — a run from source and the installed app share `<appData>/infinitary`, and the source run keeps a rollback copy of the record in `before-source-run/` when the build changes how it is saved) — so sign-ins and saved work survive restarts and image upgrades, and carry over from a `.deb`-installed app on the same volume (this image no longer ships the `.deb` path — it is a source build only).
 
 First-run notes:
 
@@ -141,14 +141,14 @@ First-run notes:
 
   **Diagnostics is off, and cannot be turned back on from the UI.** `/etc/infinitary/managed-policy.json` holds `{ "disableDiagnostics": true }`, read on every system (`src/core/policy/readPolicy.ts` → `folders: ["/etc/infinitary"]`). While that policy holds, `SharingService.followPolicy` drops the install ID and everything queued, `open()` refuses to send, and `setSwitch` refuses to turn it on. This is stronger than seeding a `sharing` row (which a person could flip back), and `/etc` is not writable by `abc`, so the switch cannot be undone from inside the container.
 
-  **Re-seeding by hand:** `make seed-infinitary` (or `docker exec -u abc <container> seed-infinitary`). It is idempotent — it never overwrites a file or a row a container already has, and refuses while the app runs. `--no-accounts` seeds only the DB rows; `--force` replaces what is there. `scripts/check-deps.sh` validates the seed data against the pinned tag (ids, store layout, limits, policy) and **exits non-zero** if it went stale, so a version bump cannot silently ship a connection that never attaches.
+  **Re-seeding by hand:** `make seed-infinitary` (or `docker exec -u abc <container> seed-infinitary`). It is idempotent — it never overwrites a file or a row a container already has, and refuses while the app runs. `--no-accounts` seeds only the account-store files (no DB rows); `--only-rows` seeds only the DB rows; `--force` replaces what is there. `scripts/check-deps.sh` validates the seed data against the pinned tag (ids, store layout, limits, policy) and **exits non-zero** if it went stale, so a version bump cannot silently ship a connection that never attaches.
 - Bump `INFINITARY_VERSION` (via `make check-deps-fix`, which also rewrites `INFINITARY_SHA` to the tag's commit) and rebuild to upgrade.
 
 Apt lists are stripped from the image to keep it small, so run `apt-get update` inside the container before installing anything else.
 
 ## CI and GHCR
 
-`.github/workflows/docker-publish.yml` builds the image on every PR and push to `main` that touches `docker/**` or the workflow file itself, boots the container, and waits until `http://localhost:3000` and `http://localhost:8888` answer HTTP 200.
+`.github/workflows/docker-publish.yml` builds the image on every PR and push to `main` that touches `docker/**`, the workflow file itself, the compose files, or the `Makefile`, boots the container, and waits until `http://localhost:3000` and `http://localhost:8888` answer HTTP 200.
 It then asserts OmniRoute's health endpoint (`:20128/healthz`), verifies oh-my-zsh installed for the `abc` user and sshd on `:22`, **audits the boot log itself** (every `[custom-init]` script exited 0, `self-check` never ran in the init path, `[ls.io-init] done.` printed, and a wall-time gate: each init script's foreground span — measured from `[init-clock]` epoch stamps the scripts print — must stay inside a per-script budget, and the whole sequence inside an aggregate bound, so a foreground-wait regression fails the job instead of silently stalling a real host), and runs the container's `self-check`, which polls every service this image ships (Webtop `3000`, code-server `8888`, 9Router `7352`, OmniRoute `20128`, sshd `22`, plus model lists, a Tailscale report, and a disk report) and fails the job only on a critical failure (exit code 2) — warnings, such as a logged-out Tailscale, pass.
 `self-check` never runs during boot itself — it is a post-boot diagnostic only. See [CI boot validation (post-mortem)](#-ci-boot-validation-post-mortem) for why the boot-log audit exists.
 Boot logs (full container boot log, compose log, service logs) are uploaded as a build artifact on every run.
@@ -213,11 +213,11 @@ If 9Router fails to start, the boot self-check reports it as a critical failure 
 
 ### 🔑 SSH access: key and password
 
-The container runs an SSH server on its own port `22`, published on the Docker host as **port `2222`** — reachable over your tailnet or LAN. Two independent ways in:
+The container runs an SSH server on its own port `22`, published on the Docker host as **port `2244`** — reachable over your tailnet or LAN. Two independent ways in:
 
 ```bash
-ssh -p 2222 abc@<host>                  # password alone
-ssh -p 2222 -i <your key> abc@<host>    # public key alone
+ssh -p 2244 abc@<host>                  # password alone
+ssh -p 2244 -i <your key> abc@<host>    # public key alone
 ```
 
 **Either one alone is sufficient** — key *and* password are separate authentication methods, not two factors of the same one.
@@ -242,7 +242,7 @@ docker restart infinitary-webtop
 From then on:
 
 ```bash
-ssh -p 2222 abc@<host>     # type the password. No key involved.
+ssh -p 2244 abc@<host>     # type the password. No key involved.
 ```
 
 Inside the container the same file is `/config/.ssh-host/abc.passwd` — a single sha512-crypt hash line. Rotating the password repeats the same steps with the new hash (`chpasswd -e` replaces the shadow field wholesale). Removing the password is a full stop: delete the hash file and restart, and the boot script writes `PasswordAuthentication no` + `AuthenticationMethods publickey` and forces the account's shadow field to the never-matching marker `*`, so the previously working password is provably dead. Public-key login is unaffected. See [SECURITY.md](./SECURITY.md) for the full invariant.

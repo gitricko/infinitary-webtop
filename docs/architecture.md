@@ -28,7 +28,7 @@ flowchart TB
     end
 
     subgraph Infra["🏗️ Infrastructure — Networking, Persistence, Probes"]
-        SSHD[SSHD<br/>:22 → host :2222]
+        SSHD[SSHD<br/>:22 → host :2244]
         Tailscale[Tailscale<br/>VPN · Userspace Mode]
         DockerVol[📦 Docker Volume<br/>/config · Persistent]
         DockerNet[🌐 Docker Network<br/>Bridge · Internal]
@@ -87,7 +87,7 @@ A free-tier LLM API proxy over OpenCode model endpoints. Installed pinned (`NINE
 
 The [Infinitary](https://getinfinitary.com/downloads/) desktop app, **built from source** at a pinned release tag (`INFINITARY_VERSION` + `INFINITARY_SHA`, the exact commit the tag points at — issue #11, option B): a multi-stage Docker build clones `infinitary-labs/infinitary-apps` at the tag, runs `pnpm install --frozen-lockfile` and the production `pnpm build`, and ships the tree under `/opt/infinitary` (`out/` build output, `node_modules/` including the Electron binary, `resources/`, and the source tree). `docker/start-infinitary.sh` starts it at boot windowless and **unpackaged** — `node_modules/electron/dist/electron out/main/index.js run --no-sandbox` — under a flock-guarded supervisor loop, so it never blocks boot and restarts on crashes. Unpackaged is the point: the app's sandbox dialog only fires for packaged runs (`src/main/linuxStartup.ts`), so this launch path never shows it. Its task channel listens on an ephemeral loopback port — nothing to map or probe; control it from the Infinitary desktop app on another computer (the app's headless/link flow). State persists in `~/.config/infinitary` (Electron's XDG data dir on Linux; `/config` in this image) — the same data folder the installed app opens. There is no in-place updater: the Dockerfile pin is the version control.
 
-### 🔑 SSHD — Port 22 (host 2222)
+### 🔑 SSHD — Port 22 (host 2244)
 
 OpenSSH server provisioned at boot by `docker/start-sshd.sh`: host keys, authorized_keys, and the password state all live on the persistent volume, and the script derives one auth state per boot and forces `sshd_config` + `/etc/shadow` to agree with it. See [SECURITY.md](../SECURITY.md) for the full invariant.
 
@@ -116,7 +116,7 @@ The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-
 3. `start-ninerouter.sh` — 9Router on :7352 (backgrounded); readiness wait, combo and smoke test in a background subshell
 4. `start-ohmyzsh.sh` — oh-my-zsh install + PATH wiring (whole script backgrounded)
 5. `start-omniroute.sh` — OmniRoute flock supervisor; first-boot initialization (healthz wait, login flip, combo) in a background subshell. On every boot (fresh or existing volume) the same backgrounded subshell also converges the router wiring: ensure `openrouter/openrouter/free` is in the `auto-fastest` combo and run `add-ninerouter-provider` (ships at `/usr/local/bin/add-ninerouter-provider`) to register 9Router as an OmniRoute provider
-6. `start-sshd.sh` — sshd on :22 (host :2222)
+6. `start-sshd.sh` — sshd on :22 (host :2244)
 7. `start-tailscale.sh` — Tailscale (login is manual)
 8. `start-infinitary.sh` — Infinitary app (source build at `/opt/infinitary`, `electron out/main/index.js run`, windowless, unpackaged) under a flock supervisor (backgrounded); foreground does only the file-copy account-store install and the launch — the OmniRoute probe and the settings-row applier run in the background. Fresh containers seed `auto-fastest` into all four difficulty slots (on demand / hard / normal / simple) via the `model-slots` settings row, per the captain's standing posture.
 
@@ -130,7 +130,7 @@ The base image runs every `*.sh` in `/custom-cont-init.d/` on boot, in filename-
 | 8888 | **Code-Server** | VS Code in browser (blank scaffold) | ✅ Yes |
 | 20128 | **OmniRoute API/Dashboard** | Primary LLM router, auto-failover | ✅ Yes |
 | 7352 | **9Router API/Dashboard** | Free-tier LLM proxy | ✅ Yes |
-| 22 → 2222 | **SSHD** | SSH access (tailnet/LAN) | ✅ Yes (as 2222) |
+| 22 → 2244 | **SSHD** | SSH access (tailnet/LAN) | ✅ Yes (as 2244) |
 | — | **Tailscale** | Overlay-network VPN | ❌ Internal |
 
 ## Tooling
