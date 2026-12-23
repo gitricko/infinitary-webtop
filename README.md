@@ -46,6 +46,7 @@ A complete Ubuntu MATE desktop and LLM-routing stack for AI agents and developer
   <a href="#-quick-start">Quick start</a> ·
   <a href="#-build-from-source">Build from source</a> ·
   <a href="#-the-infinitary-app-baked-in-from-source">The Infinitary app</a> ·
+  <a href="#-for-ai-agents-and-contributors">AI agents</a> ·
   <a href="#-ports-and-security">Ports and security</a> ·
   <a href="#-ssh-access-key-and-password">SSH</a> ·
   <a href="#ci-and-ghcr">CI and GHCR</a> ·
@@ -65,7 +66,7 @@ Open this repo in a GitHub Codespace (or any Docker host), start the container, 
 - SSH on host port `2244` — public-key auth by default, optional volume-persisted password ([setup](#-ssh-access-key-and-password))
 - Tailscale for secure remote access
 - A persistent Docker volume for config and settings
-- Boot-time health diagnostics (`self-check`) and CI that builds, boots, and tests the image on every PR
+- Boot-time health diagnostics (`self-check`) and CI that builds, boots, and tests the image on every build-relevant PR
 
 When you're ready to go production, move the same Docker setup to your own machine or VPS.
 
@@ -101,7 +102,7 @@ This pulls the prebuilt multi-arch image from `ghcr.io/gitricko/infinitary-webto
 > [!WARNING]
 > Do not expose ports `8888` (code-server runs with `--auth none`) or `20128` (OmniRoute's login is disabled at boot) to the public internet. Keep this container on localhost, your LAN, or your tailnet — see [Ports and security](#-ports-and-security).
 
-Start minimal: confirm the command above works before adding anything. Add options one at a time — a volume, an env var, a GPU flag — and keep the first run as close to the default as possible. When you need more:
+Start minimal: confirm the command above works before adding anything. Add options one at a time — a volume, an env var, a GPU flag — and keep the first run as close to the default as possible. When you need more: the codespace override below, or `make dev` after a source build.
 
 Inside this codespace (or anywhere the default compose networks conflict), use the local override, which switches the container to the plain bridge network:
 
@@ -129,10 +130,9 @@ You almost never need this — `make start` above already runs the published ima
 
 ```bash
 make docker-build   # ~70-minute source build (Electron + pnpm build)
-make start          # boots the locally built image instead of the pulled one
 ```
 
-Rebuild and restart against the local image in one step:
+To boot what you just built, use `make dev` — one step that stops the pulled container, rebuilds, and starts compose against the local image (`DOCKER_URI=infinitary-webtop:latest`); plain `make start` never sets that and always pulls the published image:
 
 ```bash
 make dev
@@ -162,7 +162,7 @@ First-run notes:
   ```
 
   The window appears in the webtop desktop (port 3000). `--no-sandbox` stays for the same reason as the boot path (Chromium's sandbox can't start unprivileged; the dialog stays structurally impossible either way). To get the baked-in headless run back: kill the windowed app (`pkill -f 'out/main/index.js'`) and restart the container — the supervisor is part of boot, so a restart is the clean way back.
-- **Pre-setting settings headlessly (`scripts/seed-infinitary-settings.sh`).** Infinitary's settings are **not one file**: the main store is one SQLite DB (`~/.config/infinitary/firstmate.db`, table `settings(key, value)`, ~50 JSON rows, zod-validated on read), integrations are plain JSON files (`~/.config/infinitary/integrations/settings.json`), and **secrets live in the OS keyring** (Secret Service / GNOME Keyring over D-Bus) — which a headless container has no daemon for, so sign-ins are the one thing that can't be templated and must go through the paired desktop app. The seed script presets the DB rows a headless container benefits from using the app's own bundled `better-sqlite3` and the app's own upsert, refusing to touch a running app's data, keeping existing rows unless `--force`, and accepting a custom `{ key: value }` file with `--file`. Run it before the first boot (or after stopping the app); the app applies its migrations on first open and the seeded rows survive. In the image, `start-infinitary.sh` installs the account-store half in its foreground and the rows half runs from its backgrounded supervisor once the app's schema exists (init-order audit: nothing waits in an init script's foreground); it is idempotent, so a restart changes nothing and a container that has since connected its own is never clobbered.
+- **Pre-setting settings headlessly (`scripts/seed-infinitary-settings.sh`).** Infinitary's settings are **not one file**: the main store is one SQLite DB (`~/.config/infinitary/firstmate.db`, table `settings(key, value)`, ~50 JSON rows, zod-validated on read), integrations are plain JSON files (`~/.config/infinitary/integrations/settings.json`), and **secrets live in the OS keyring** (Secret Service / GNOME Keyring over D-Bus) — which a headless container has no daemon for, so sign-ins are the one thing that can't be templated and must go through the paired desktop app. There is no settings CLI (`run --settings` is only a PATH list). The seed script presets the DB rows a headless container benefits from using the app's own bundled `better-sqlite3` and the app's own upsert, refusing to touch a running app's data, keeping existing rows unless `--force`, and accepting a custom `{ key: value }` file with `--file`. Run it before the first boot (or after stopping the app); the app applies its migrations on first open and the seeded rows survive. In the image, `start-infinitary.sh` installs the account-store half in its foreground and the rows half runs from its backgrounded supervisor once the app's schema exists (init-order audit: nothing waits in an init script's foreground); it is idempotent, so a restart changes nothing and a container that has since connected its own is never clobbered.
 - Bump `INFINITARY_VERSION` (via `make check-deps-fix`, which also rewrites `INFINITARY_SHA` to the tag's commit) and rebuild to upgrade.
 
 Apt lists are stripped from the image to keep it small, so run `apt-get update` inside the container before installing anything else.
