@@ -1,7 +1,9 @@
 #!/bin/bash
 # Dependency version checker for infinitary-webtop.
 # Compares versions pinned in docker/Dockerfile (single source of truth)
-# against npm registry / GitHub tags / nodejs.org.
+# against npm registry / GitHub tags / nodejs.org, plus mirror-pins (pnpm)
+# against what the upstream app repo itself declares - see the pnpm block
+# below: a mirror-pin mismatch is advisory and is NEVER auto-fixed.
 #
 # Usage: bash scripts/check-deps.sh [--fix]
 #   (no flag)  report only
@@ -36,6 +38,7 @@ NODE_VERSION="$(arg NODE_VERSION)"
 CODE_SERVER_VERSION="$(arg CODE_SERVER_VERSION)"
 INFINITARY_VERSION="$(arg INFINITARY_VERSION)"
 INFINITARY_SHA="$(arg INFINITARY_SHA)"
+PNPM_VERSION="$(arg PNPM_VERSION)"
 
 # --- latest-version sources ---
 npm_latest() {  # $1 = npm package name
@@ -126,6 +129,44 @@ check "code-server"     "CODE_SERVER_VERSION"  "${CODE_SERVER_VERSION}"  "$(gh_l
 # infinitary-build stage; the pin is also a commit sha, INFINITARY_SHA).
 INFINITARY_LATEST="$(gh_latest infinitary-labs/infinitary-apps)"
 check "infinitary"      "INFINITARY_VERSION"   "${INFINITARY_VERSION}"   "${INFINITARY_LATEST}"
+
+# Mirror-pin: pnpm. PNPM_VERSION is not a "use latest" dependency - it is a
+# MIRROR of the packageManager field the Infinitary app repo declares at the
+# pinned tag. Its correct state is "equals what upstream declares", so a
+# mismatch means "the app moved", not "update me".
+#
+# !!! DELIBERATELY NOT on the check()/UPDATES_FILE path: --fix rewrites every
+# UPDATES_FILE row's Dockerfile ARG, so wiring pnpm through check() would make
+# `make check-deps-fix` blindly rewrite the pin to npm's latest pnpm - exactly
+# the silent desync this block exists to prevent. The mismatch below is
+# ADVISORY ONLY: a human decides the new value in the same PR that bumps
+# INFINITARY_VERSION. Do not "helpfully" add PNPM_VERSION to $UPDATES_FILE.
+app_pnpm_pin() {  # $1 = tag (without leading v) -> version declared in the app's package.json, or "?"
+    # raw.githubusercontent.com, same reasoning as gh_latest using git ls-remote
+    # instead of the API: unauthenticated, no rate limit. Equivalent of
+    # `gh api repos/infinitary-labs/infinitary-apps/contents/package.json?ref=v$1`.
+    local pkgmgr
+    pkgmgr="$(curl -sf "https://raw.githubusercontent.com/infinitary-labs/infinitary-apps/v$1/package.json" 2>/dev/null)" || pkgmgr=""
+    printf '%s' "$pkgmgr" | python3 -c "
+import json, sys
+try:
+    v = json.load(sys.stdin).get('packageManager', '')
+except Exception:
+    v = ''
+if not v.startswith('pnpm@'):
+    print('?'); sys.exit()
+v = v[len('pnpm@'):].split('+')[0]  # tolerate pnpm@11.1.2+sha512... forms
+print(v if v else '?')" 2>/dev/null || echo "?"
+}
+
+PNPM_APP_PIN="$(app_pnpm_pin "${INFINITARY_VERSION}")"
+if [ "$PNPM_APP_PIN" = "?" ]; then
+    printf '  %-18s current=%s | app v%s packageManager=UNAVAILABLE\n' "pnpm" "${PNPM_VERSION}" "${INFINITARY_VERSION}"
+elif [ "$PNPM_APP_PIN" != "${PNPM_VERSION}" ]; then
+    printf '  %-18s current=%s | app v%s pins pnpm@%s [DESYNC - app moved; bump PNPM_VERSION with the Infinitary bump]\n' "pnpm" "${PNPM_VERSION}" "${INFINITARY_VERSION}" "${PNPM_APP_PIN}"
+else
+    printf '  %-18s %s (app v%s pins pnpm@%s) [OK]\n' "pnpm" "${PNPM_VERSION}" "${INFINITARY_VERSION}" "${PNPM_APP_PIN}"
+fi
 
 # The pinned commit must match what the tag actually points at: the Dockerfile
 # build verifies this too and refuses an unpinned commit, so a drift here is
