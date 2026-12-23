@@ -50,7 +50,7 @@
 #
 # WHAT THE IMAGE SEEDS, AND WHY IT IS DATA AND NOT A COPIED DB:
 # a configured container's DB is at a schema_migrations HIGHER than the tag
-# this image pins (the user's real one is 177; v0.8.19 has 68), and
+# this image pins (the user's real one is 177; v0.8.19 has 178), and
 # assertSavedDataCompatible refuses a history it does not know - "This
 # version cannot open your saved work". So the connection is seeded the way
 # the app itself stores a custom connection: as account-store DATA FILES under
