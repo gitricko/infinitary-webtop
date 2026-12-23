@@ -10,7 +10,7 @@ A browser-based Ubuntu MATE desktop (LinuxServer.io webtop base) with LLM routin
     <img src="https://img.shields.io/badge/OmniRoute-3.8.55-orange?logo=npm" alt="OmniRoute version">
   </a>
   <a href="https://www.npmjs.com/package/9router">
-    <img src="https://img.shields.io/badge/9Router-0.6.3-green?logo=npm" alt="9Router version">
+    <img src="https://img.shields.io/badge/9Router-0.6.5-green?logo=npm" alt="9Router version">
   </a>
   <a href="https://github.com/infinitary-labs/infinitary-apps">
     <img src="https://img.shields.io/badge/Infinitary-0.8.20-blue?logo=github" alt="Infinitary version">

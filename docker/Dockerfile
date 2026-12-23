@@ -1,7 +1,7 @@
 ARG CODE_SERVER_VERSION=4.151.0
 ARG TARGETARCH
 ARG NODE_VERSION=26.15.1
-ARG NINEROUTER_VERSION=0.6.3
+ARG NINEROUTER_VERSION=0.6.5
 ARG OMNIROUTE_VERSION=3.8.55
 # The Infinitary app, built FROM SOURCE at a pinned upstream tag (issue #11,
 # option B): the image clones infinitary-labs/infinitary-apps at this tag,
