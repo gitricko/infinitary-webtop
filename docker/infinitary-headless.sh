@@ -38,8 +38,9 @@ set -euo pipefail
 #     running at all — the exact state the README said only a container
 #     restart could undo.
 #   3. Confirm the headless run is genuinely back before reporting success:
-#     the app's `run` marker (~/.config/infinitary/run.json — the same file
-#     self-check.sh reads) must name a LIVE pid whose cmdline is the
+#     the app's `run` marker (~/.config/infinitary/run.json, with a
+#     ~/.local/share/infinitary fallback — the same resolution self-check.sh
+#     uses) must name a LIVE pid whose cmdline is the
 #     headless launch (the `run` word present). Bounded wait, then a warning
 #     with the log paths — never a silent fake success.
 #
@@ -61,7 +62,12 @@ INF_INIT_LOG="/tmp/infinitary.log"
 INF_INIT_LOCK="/tmp/infinitary.lock"
 INF_SUPERVISOR_LOG="/tmp/infinitary-supervisor.log"
 INF_RESTART_DELAY="${INF_INIT_RESTART_DELAY:-5}"
+# Same resolution as self-check.sh: the run marker normally lives under
+# ~/.config/infinitary, but ~/.local/share/infinitary (the older Electron/
+# appData layout) is also accepted, so the confirmation never looks in the
+# wrong directory and warns spuriously about a run that is actually alive.
 INF_DATA_DIR="${HOME%/}/.config/infinitary"
+[ -f "${HOME%/}/.local/share/infinitary/run.json" ] && INF_DATA_DIR="${HOME%/}/.local/share/infinitary"
 INF_RUN_MARKER="$INF_DATA_DIR/run.json"
 INF_WAIT_ATTEMPTS="${INF_WAIT_ATTEMPTS:-30}"
 

@@ -4,7 +4,9 @@ A complete Ubuntu MATE desktop and LLM-routing stack for AI agents and developer
 
 <!-- TODO(captain): animated GIF of the full boot + first-answer process goes ABOVE this image; GitHub's social-preview card uses the first image in the file, so replacing this slot with the GIF updates the card automatically. -->
 
-![The Ubuntu MATE desktop in a browser at localhost:3000, with the Infinitary app answering a message](docs/assets/readme-hero.png)
+[![The Ubuntu MATE desktop in a browser at localhost:3000, with the Infinitary app answering a message](docs/assets/readme-hero.png)](https://www.youtube.com/watch?v=7A7lOQVKUCQ)
+
+*Click the image for the video walkthrough (higher resolution).*
 
 <p align="center">
 <!-- versions-begin: managed by scripts/sync-badges.sh — do not edit between markers -->
