@@ -323,21 +323,32 @@ RUN chmod 0755 /usr/local/bin/self-check
 
 # Operator helpers, same home as self-check: /usr/local/bin is on PATH for
 # EVERY user (abc included), so a human or an agent inside the container can
-# run them by name. Both register an OpenAI-compatible provider in OmniRoute
-# and append its model(s) to the auto-fastest combo, idempotently:
+# run them by name. The add-*-provider pair register an OpenAI-compatible
+# provider in OmniRoute and append its model(s) to the auto-fastest combo,
+# idempotently:
 #   add-ninerouter-provider  - the local 9Router as a provider (also called
 #                              at boot by start-omniroute.sh's backgrounded
 #                              subshell; boot-safe, degrades to warnings)
 #   add-tailscale-provider   - a tailnet peer's OpenAI-compatible endpoint
+# The infinitary-* pair toggle the Infinitary app between the headless run
+# and a window in the webtop desktop, idempotently (README "Seeing the UI in
+# webtop"); both run as abc, no runuser/sudo:
+#   infinitary-ui            - stop the headless run, open the app windowed
+#   infinitary-headless      - kill the windowed app, restore the headless run
 # Never copy these into /custom-cont-init.d: only start-*.sh + common.sh +
 # *.json belong there (the self-check incident class the boot-path invariant
 # guards against).
 COPY --chown=abc:abc add-ninerouter-provider.sh /usr/local/bin/add-ninerouter-provider
 COPY --chown=abc:abc add-tailscale-provider.sh /usr/local/bin/add-tailscale-provider
+COPY --chown=abc:abc infinitary-ui.sh /usr/local/bin/infinitary-ui
+COPY --chown=abc:abc infinitary-headless.sh /usr/local/bin/infinitary-headless
 RUN chmod 0755 /usr/local/bin/add-ninerouter-provider /usr/local/bin/add-tailscale-provider \
+        /usr/local/bin/infinitary-ui /usr/local/bin/infinitary-headless \
     && test -x /usr/local/bin/add-ninerouter-provider \
     && test -x /usr/local/bin/add-tailscale-provider \
-    || { echo "provider helper scripts missing or not executable" >&2; exit 1; }
+    && test -x /usr/local/bin/infinitary-ui \
+    && test -x /usr/local/bin/infinitary-headless \
+    || { echo "operator helper scripts missing or not executable" >&2; exit 1; }
 
 # ── Infinitary headless configuration (issue #11, follow-on) ──────────────
 # The image seeds Infinitary's OmniRoute connection as DATA, so a fresh
