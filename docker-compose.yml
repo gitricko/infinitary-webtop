@@ -13,6 +13,8 @@ services:
       - TZ=America/New_York
       # Optional: for reverse proxies
       - SUBFOLDER=/
+      # Optional: override 9Router's login password (default 123456 in docker/start-ninerouter.sh)
+      - LOGIN_PASSWORD=${LOGIN_PASSWORD:-}
 
     volumes:
       - infinitary-webtop-config:/config
