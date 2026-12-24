@@ -2,9 +2,9 @@
 
 A complete Ubuntu MATE desktop and LLM-routing stack for AI agents and developers, in a single Docker container — open `http://localhost:3000` and get a full Linux desktop in your browser, pre-wired to multi-provider LLM routing. Built on the [LinuxServer.io webtop](https://docs.linuxserver.io/images/docker-webtop/) base image, and the runtime the [Infinitary](https://getinfinitary.com/downloads/) app runs inside.
 
-<!-- TODO: animated GIF or screenshot of the booted Ubuntu MATE desktop - something like hermes-webtop's launch-webtop-via-ports.png -->
+<!-- TODO(captain): animated GIF of the full boot + first-answer process goes ABOVE this image; GitHub's social-preview card uses the first image in the file, so replacing this slot with the GIF updates the card automatically. -->
 
-<!-- TODO: screenshot of the Infinitary app running in the browser - our differentiator, currently has no picture anywhere in the repo's front door -->
+![The Ubuntu MATE desktop in a browser at localhost:3000, with the Infinitary app answering a message](docs/assets/readme-hero.png)
 
 <p align="center">
 <!-- versions-begin: managed by scripts/sync-badges.sh — do not edit between markers -->
@@ -139,8 +139,6 @@ make dev
 ```
 
 ## 📱 The Infinitary app (baked in, from source)
-
-<!-- TODO: screenshot of the Infinitary app UI (windowed in the webtop desktop, or paired from the desktop app) -->
 
 The [Infinitary](https://getinfinitary.com/downloads/) app is baked into the image **built from source** ([issue #11](https://github.com/gitricko/infinitary-webtop/issues/11), option B) and started windowless on container boot — pre-configured with a working OmniRoute connection, zero-click. There is nothing to `docker cp` and no manual install step.
 
