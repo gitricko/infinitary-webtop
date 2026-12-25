@@ -1,0 +1,189 @@
+name: Dependency drift check
+
+# ── Why this is its own workflow and not a job in docker-publish.yml ──
+#
+# Two reasons, both from that file's own header comment:
+#
+# 1. It needs a `schedule:` trigger and docker-publish.yml must never have
+#    one. A weekly cron on the publish workflow would rebuild and re-push
+#    `:latest` to GHCR every week whether or not anything changed — the image
+#    is a ~70-minute source build, so that is a large, pointless artefact
+#    churn. Drift is a slow-moving condition; it wants a cheap periodic look,
+#    not a rebuild.
+#
+# 2. docker-publish.yml's `paths:` filters deliberately cover ONLY the paths
+#    the Docker build consumes (docker/**, the workflow itself, the compose
+#    files, the Makefile) and that comment is explicit that the filter must not
+#    be widened to make an unrelated commit "show CI". This check consumes a
+#    different set — scripts/check-deps.sh, scripts/sync-badges.sh,
+#    docker/infinitary-seed/**, README.md's badge block — so it cannot live
+#    behind that filter without either widening it (forbidden) or silently
+#    skipping the changes it exists to police.
+#
+# ── The required-status-check trap, and how this workflow avoids it ──
+#
+# docker-publish.yml's header records a real hazard: on a `pull_request` event
+# that matches no `paths:` filter GitHub records NO CHECKS AT ALL, so marking
+# that workflow as a required status check would make a docker-unrelated PR
+# hang forever waiting for a check that never runs.
+#
+# This workflow has NO `paths:` filter on `pull_request` on purpose. It runs on
+# every pull request, so it always records a check, so marking IT required
+# cannot hang a PR. That is the cheap way to be safe: the whole job is a
+# handful of `curl`s and one `git ls-remote` — no build, no container, ~15s —
+# so running it unconditionally costs far less than the minutes saved by not
+# reasoning about which commits could drift.
+#
+# NOTE FOR BRANCH PROTECTION: this workflow is safe to mark required.
+# docker-publish.yml still is NOT (same reasoning as its own header).
+
+on:
+  # No `paths:` filter — see the trap note above. Every PR gets a check.
+  pull_request:
+    branches: [ main ]
+
+  # Drift is slow-moving, so look weekly rather than per-commit. The minute is
+  # off the hour on purpose: GitHub's cron runners are most contended at :00.
+  #
+  # GitHub disables scheduled workflows on a repository with no activity for 60
+  # days, which would silently end this guard. It does not apply here — this
+  # repo has commits and PR runs within days of each other — but if the repo
+  # ever goes quiet the schedule stops and nothing announces it. The
+  # `pull_request` trigger is the load-bearing one; the cron is a convenience
+  # that catches drift arriving with no PR of ours to attach to.
+  schedule:
+    - cron: '23 5 * * 1'   # Mondays 05:23 UTC
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dep-drift-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    name: Compare Dockerfile pins against upstream
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Compare docker/Dockerfile pins against upstream
+        run: |
+          # NOT `set -e`: a non-zero status from check-deps.sh is DATA here
+          # (it is how the script reports breakage), not a reason to abandon
+          # the step before it has printed the report or written a summary.
+          set -uo pipefail
+
+          REPORT="$(mktemp)"
+          STATUS=0
+          bash scripts/check-deps.sh > "$REPORT" 2>&1 || STATUS=$?
+          cat "$REPORT"
+
+          # ── Separating "drift found" from "check broken" ──
+          #
+          # scripts/check-deps.sh's exit code already draws that line, and this
+          # step reads it that way rather than guessing:
+          #   exit 0  — the report was produced. This INCLUDES the case where
+          #            updates are available: `[UPDATE AVAILABLE]` is printed
+          #            and the run still exits 0 (the `exit 0` after the
+          #            report-only branch). So a non-zero exit is NEVER just
+          #            "upstream shipped something".
+          #   exit 1  — a real invariant is broken: the seed script drifted
+          #            between scripts/ and docker/, a caller passes a flag the
+          #            seed script does not define, or the seed data went stale
+          #            for the pinned tag.
+          #   exit 2  — bad invocation.
+          #
+          # So: exit status + UNAVAILABLE rows = breakage (fail). Drift markers
+          # in the report text = advisory (warn, never fail).
+          BROKEN=0
+
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::error title=Dependency check failed (exit $STATUS)::scripts/check-deps.sh reported a broken invariant, not merely an available update - see the report above"
+            BROKEN=1
+          fi
+
+          # An UNAVAILABLE row means a lookup could not be answered at all (no
+          # tags found, rate limit, renamed upstream repo). That is a broken
+          # check pretending to be a healthy one: every row would read as
+          # "nothing to report" while the check learned nothing. Fail on it so
+          # it cannot rot quietly.
+          if grep -qE 'UNAVAILABLE|NOT FOUND upstream' "$REPORT"; then
+            echo "::error title=Dependency check could not resolve upstream::at least one pin returned UNAVAILABLE - the check is not actually checking (see the report above)"
+            BROKEN=1
+          fi
+
+          # ── Drift: report it, do not block on it ──
+          #
+          # Failing here would make every PR red whenever upstream ships, which
+          # is noise rather than signal, and would train people to ignore red.
+          # The actionable output is a warning annotation plus the job summary;
+          # the fix is a human running `make check-deps-fix` in a PR of its own.
+          DRIFT="$(grep -E '\[UPDATE AVAILABLE\]|\[DESYNC' "$REPORT" || true)"
+
+          # Badge drift is a different animal: it is deterministic and entirely
+          # internal (README's managed block vs the Dockerfile ARGs), so it can
+          # only come from a hand edit - `make check-deps-fix` re-syncs it
+          # automatically. That is breakage, not noise, so it fails.
+          BADGE_STATUS=0
+          bash scripts/sync-badges.sh --check || BADGE_STATUS=$?
+          if [ "$BADGE_STATUS" -ne 0 ]; then
+            echo "::error title=README version badges drifted::the managed badge block no longer matches docker/Dockerfile - run: bash scripts/sync-badges.sh"
+            BROKEN=1
+          fi
+
+          # ── Job summary ──
+          {
+            echo "### Dependency pins vs upstream"
+            echo
+            if [ "$BROKEN" -ne 0 ]; then
+              echo "**Result: BROKEN.** The check itself could not complete or a repo invariant failed. See the error annotations."
+            elif [ -n "$DRIFT" ]; then
+              echo "**Result: drift found (advisory).** Every pin resolved; some are behind upstream. This check does not fail on drift - fix it with \`make check-deps-fix\` in a PR of its own."
+            else
+              echo "**Result: all pins current.**"
+            fi
+            echo
+            if [ -n "$DRIFT" ]; then
+              echo "Behind upstream:"
+              echo
+              echo '```'
+              printf '%s\n' "$DRIFT"
+              echo '```'
+              echo
+            fi
+            if [ "$BADGE_STATUS" -eq 0 ]; then
+              echo "README badges: in sync with docker/Dockerfile."
+            else
+              echo "README badges: **DRIFTED** from docker/Dockerfile."
+            fi
+            echo
+            echo "<details><summary>Full check-deps.sh report</summary>"
+            echo
+            echo '```'
+            cat "$REPORT"
+            echo '```'
+            echo
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # One annotation per drifting pin, so the PR shows it inline.
+          if [ -n "$DRIFT" ]; then
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              echo "::warning file=docker/Dockerfile::pin behind upstream - $(printf '%s' "$line" | sed 's/^[[:space:]]*//')"
+            done <<< "$DRIFT"
+          fi
+
+          rm -f "$REPORT"
+
+          if [ "$BROKEN" -ne 0 ]; then
+            echo "Failing on broken check / broken invariant (NOT on available updates)."
+            exit 1
+          fi
+          echo "OK: check completed; drift (if any) reported above without blocking."
