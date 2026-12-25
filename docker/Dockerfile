@@ -2,7 +2,7 @@ ARG CODE_SERVER_VERSION=4.151.0
 ARG TARGETARCH
 ARG NODE_VERSION=26.15.1
 ARG NINEROUTER_VERSION=0.6.5
-ARG OMNIROUTE_VERSION=3.8.55
+ARG OMNIROUTE_VERSION=3.8.56
 # The Infinitary app, built FROM SOURCE at a pinned upstream tag (issue #11,
 # option B): the image clones infinitary-labs/infinitary-apps at this tag,
 # runs `pnpm install --frozen-lockfile` + the production `pnpm build`, and
@@ -13,12 +13,12 @@ ARG OMNIROUTE_VERSION=3.8.55
 # Electron binary has `app.isPackaged === false` (src/main/app.ts). Pinned
 # like every dependency here; bump with `make check-deps-fix` (scripts/check-deps.sh
 # compares it against the upstream GitHub release tag) and re-bake.
-ARG INFINITARY_VERSION=0.8.20
+ARG INFINITARY_VERSION=0.8.21
 # The exact commit the tag points at (verified with `git ls-remote --tags`);
 # the clone is pinned to it and then checked, so a moved/retagged tag cannot
 # silently change what the image builds.
-ARG INFINITARY_SHA=205dcebba1581a0c8c33ae25cede2ed8986b27fc
-# The exact pnpm the upstream repo pins via packageManager at v0.8.20.
+ARG INFINITARY_SHA=4f5f94de30f6040c5ed4ba9c7c17610825b3fd57
+# The exact pnpm the upstream repo pins via packageManager at v0.8.21.
 ARG PNPM_VERSION=11.1.2
 
 # Stage 1: Node.js build environment
