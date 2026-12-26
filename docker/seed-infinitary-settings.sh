@@ -4,7 +4,9 @@
 # starts configured instead of walking the first-run gate.
 #
 # Why this exists: Infinitary keeps its settings in FOUR places, not one
-# (researched against the pinned tag, v0.8.20):
+# (researched against v0.8.20; the four shapes below re-checked unchanged at
+#  v0.8.21 - isCustomApiProvider's regex, assertCustomModelLimits, the
+#  accounts/<provider>/<account>/ layout, and the settings table):
 #
 #   1. <userData>/firstmate.db  - better-sqlite3, table settings(key,value),
 #      every value a JSON blob, zod-validated on read (src/core/storage/

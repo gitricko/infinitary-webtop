@@ -2,7 +2,7 @@ ARG CODE_SERVER_VERSION=4.151.0
 ARG TARGETARCH
 ARG NODE_VERSION=26.15.1
 ARG NINEROUTER_VERSION=0.6.5
-ARG OMNIROUTE_VERSION=3.8.55
+ARG OMNIROUTE_VERSION=3.8.56
 # The Infinitary app, built FROM SOURCE at a pinned upstream tag (issue #11,
 # option B): the image clones infinitary-labs/infinitary-apps at this tag,
 # runs `pnpm install --frozen-lockfile` + the production `pnpm build`, and
@@ -13,12 +13,12 @@ ARG OMNIROUTE_VERSION=3.8.55
 # Electron binary has `app.isPackaged === false` (src/main/app.ts). Pinned
 # like every dependency here; bump with `make check-deps-fix` (scripts/check-deps.sh
 # compares it against the upstream GitHub release tag) and re-bake.
-ARG INFINITARY_VERSION=0.8.20
+ARG INFINITARY_VERSION=0.8.21
 # The exact commit the tag points at (verified with `git ls-remote --tags`);
 # the clone is pinned to it and then checked, so a moved/retagged tag cannot
 # silently change what the image builds.
-ARG INFINITARY_SHA=205dcebba1581a0c8c33ae25cede2ed8986b27fc
-# The exact pnpm the upstream repo pins via packageManager at v0.8.20.
+ARG INFINITARY_SHA=4f5f94de30f6040c5ed4ba9c7c17610825b3fd57
+# The exact pnpm the upstream repo pins via packageManager at v0.8.21.
 ARG PNPM_VERSION=11.1.2
 
 # Stage 1: Node.js build environment
@@ -370,7 +370,7 @@ RUN chmod 0755 /usr/local/bin/add-ninerouter-provider /usr/local/bin/add-tailsca
 # cannot.
 #
 # The seed tree is applied to the data folder on FIRST BOOT by
-# scripts/seed-infinitary-settings.sh (below is only where it is COPIED to),
+# docker/seed-infinitary-settings.sh (below is only where it is COPIED to),
 # which installs the account store and writes the DB rows that point the first
 # mate at the seeded connection. It refuses while the app runs and never
 # overwrites a file a container already has.
@@ -398,12 +398,11 @@ RUN mkdir -p /etc/infinitary \
 
 # The seed script itself, OUTSIDE the init dir (it is run by hand and by CI,
 # never at boot: a seeded container gets its store from the build-time run
-# below, and a re-run must not fight a configured container). It ships from
-# docker/seed-infinitary-settings.sh, NOT from scripts/: the build context is
-# ./docker (see .github/workflows/docker-publish.yml), so a COPY of
-# ../scripts/** is outside the context and fails the build. The repo copy is
-# the one `make seed-infinitary` and the README point at; this is its shipped
-# twin, and check-deps.sh keeps the two in step.
+# below, and a re-run must not fight a configured container). This file IS the
+# only copy in the repository: the build context is ./docker (see
+# .github/workflows/docker-publish.yml), so anything outside it cannot be
+# COPYed at all - a COPY of ../scripts/** is outside the context and fails the
+# build. `make seed-infinitary` and the README point back at this same path.
 COPY --chown=abc:abc seed-infinitary-settings.sh /usr/local/bin/seed-infinitary
 RUN chmod 0755 /usr/local/bin/seed-infinitary
 
