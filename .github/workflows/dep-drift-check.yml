@@ -42,17 +42,21 @@ on:
   pull_request:
     branches: [ main ]
 
-  # Drift is slow-moving, so look weekly rather than per-commit. The minute is
-  # off the hour on purpose: GitHub's cron runners are most contended at :00.
+  # Drift is slow-moving, so look daily rather than per-commit — every 24 hours
+  # notices an upstream release promptly without paying for a check on every
+  # push. The minute is off the hour on purpose: GitHub's cron runners are most
+  # contended at :00.
   #
   # GitHub disables scheduled workflows on a repository with no activity for 60
   # days, which would silently end this guard. It does not apply here — this
-  # repo has commits and PR runs within days of each other — but if the repo
-  # ever goes quiet the schedule stops and nothing announces it. The
-  # `pull_request` trigger is the load-bearing one; the cron is a convenience
-  # that catches drift arriving with no PR of ours to attach to.
+  # repo has commits and PR runs within days of each other — and the interval
+  # is irrelevant to it: 60 quiet days stop the schedule however often it would
+  # have fired, so a daily cron has the same exposure a weekly one had. But if
+  # the repo ever does go quiet the schedule stops and nothing announces it.
+  # The `pull_request` trigger is the load-bearing one; the cron is a
+  # convenience that catches drift arriving with no PR of ours to attach to.
   schedule:
-    - cron: '23 5 * * 1'   # Mondays 05:23 UTC
+    - cron: '23 5 * * *'   # daily, 05:23 UTC
 
   workflow_dispatch:
 

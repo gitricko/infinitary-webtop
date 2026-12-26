@@ -191,44 +191,43 @@ fi
 # they fail loudly here rather than as a silently absent connection at boot.
 SEED_DIR="${REPO_DIR}/docker/infinitary-seed"
 
-# The seed script ships TWICE: scripts/ is the repo copy (`make seed-infinitary`,
-# the README points at it) and docker/ is the copy the build context carries
-# (the context is ./docker, so a COPY of ../scripts/** is outside it and fails
-# the build). Two copies of one script drift; this catches it before a build
-# ships a stale one.
-REPO_SEED_SCRIPT="${SCRIPT_DIR}/seed-infinitary-settings.sh"
-SHIPPED_SEED_SCRIPT="${REPO_DIR}/docker/seed-infinitary-settings.sh"
-if [ -f "$REPO_SEED_SCRIPT" ] && [ -f "$SHIPPED_SEED_SCRIPT" ]; then
-    if ! cmp -s "$REPO_SEED_SCRIPT" "$SHIPPED_SEED_SCRIPT"; then
-        printf '  %-18s docker/seed-infinitary-settings.sh has drifted from scripts/ [FAIL]\n' "seed-script"
-        printf '     (the build context is ./docker - re-copy: cp scripts/seed-infinitary-settings.sh docker/)\n'
-        exit 1
-    fi
-    printf '  %-18s %s [OK]\n' "seed-script" "scripts/ and docker/ copies identical"
+# The seed script has ONE home: docker/seed-infinitary-settings.sh. It has to
+# live there because the build context is ./docker (see
+# .github/workflows/docker-publish.yml), so a COPY of ../scripts/** is outside
+# the context and fails the build - and `make seed-infinitary`, the README and
+# the Dockerfile all point at this same copy. There used to be a second copy
+# under scripts/ kept in step by a `cmp` here; the twin is gone, so there is
+# nothing to drift and the check would only be comparing a file to itself.
+SEED_SCRIPT="${REPO_DIR}/docker/seed-infinitary-settings.sh"
+if [ ! -f "$SEED_SCRIPT" ]; then
+    printf '  %-18s %s is missing [FAIL]\n' "seed-script" "docker/seed-infinitary-settings.sh"
+    printf '     (the single copy: the Docker build context is ./docker and COPYs it to /usr/local/bin/seed-infinitary)\n'
+    exit 1
+fi
+printf '  %-18s %s [OK]\n' "seed-script" "docker/seed-infinitary-settings.sh present (single copy)"
 
-    # Every flag the Dockerfile and the boot script pass must EXIST in the
-    # script's argument parser. CI run 50539998145 burned ~12 minutes on a
-    # build that died at `unknown argument: --no-rows` - the Dockerfile said
-    # --no-rows, the script defined --no-accounts. A typo'd flag is a hard
-    # failure at build time, so check it here instead.
-    SEED_FLAGS_OK=1
-    for caller in "${REPO_DIR}/docker/Dockerfile" "${REPO_DIR}/docker/start-infinitary.sh"; do
-        [ -f "$caller" ] || continue
-        for flag in $(grep -oE 'seed-infinitary[a-z-]*[^|]*--[a-z-]+' "$caller" 2>/dev/null | grep -oE '\-\-[a-z-]+' | sort -u); do
-            case "$flag" in
-                --help) continue ;;
-            esac
-            if ! grep -qE "^\s*${flag}\)" "$SHIPPED_SEED_SCRIPT"; then
-                printf '  %-18s %s passes %s, which the seed script does not define [FAIL]\n' "seed-flags" "$caller" "$flag"
-                SEED_FLAGS_OK=0
-            fi
-        done
+# Every flag the Dockerfile and the boot script pass must EXIST in the
+# script's argument parser. CI run 50539998145 burned ~12 minutes on a
+# build that died at `unknown argument: --no-rows` - the Dockerfile said
+# --no-rows, the script defined --no-accounts. A typo'd flag is a hard
+# failure at build time, so check it here instead.
+SEED_FLAGS_OK=1
+for caller in "${REPO_DIR}/docker/Dockerfile" "${REPO_DIR}/docker/start-infinitary.sh"; do
+    [ -f "$caller" ] || continue
+    for flag in $(grep -oE 'seed-infinitary[a-z-]*[^|]*--[a-z-]+' "$caller" 2>/dev/null | grep -oE '\-\-[a-z-]+' | sort -u); do
+        case "$flag" in
+            --help) continue ;;
+        esac
+        if ! grep -qE "^\s*${flag}\)" "$SEED_SCRIPT"; then
+            printf '  %-18s %s passes %s, which the seed script does not define [FAIL]\n' "seed-flags" "$caller" "$flag"
+            SEED_FLAGS_OK=0
+        fi
     done
-    if [ "$SEED_FLAGS_OK" -eq 1 ]; then
-        printf '  %-18s %s [OK]\n' "seed-flags" "every flag the callers pass is defined"
-    else
-        exit 1
-    fi
+done
+if [ "$SEED_FLAGS_OK" -eq 1 ]; then
+    printf '  %-18s %s [OK]\n' "seed-flags" "every flag the callers pass is defined"
+else
+    exit 1
 fi
 
 if [ -d "$SEED_DIR/accounts" ]; then

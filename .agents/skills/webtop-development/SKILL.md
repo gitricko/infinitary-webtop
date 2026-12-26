@@ -67,7 +67,7 @@ Before every push: run the `ci-lint-check` skill (shell syntax, JSON, badges, wo
 - Never pre-create the app's DB schema: the compatibility guard refuses a database with tables but no `schema_migrations`, and the app exits rc=65 on every launch (CI run 50544720664).
   Seed the account-store files directly; let the app create and migrate the DB on its own first open; apply settings rows only while the app runs (a healthy app never exits, so a post-exit pass never fires - see the row-applier in `docker/start-infinitary.sh`).
 - rc=65 (RUN_REFUSED_EXIT) is terminal: the supervisor must stop, not crash-loop (commit `2f6cbca`).
-- better-sqlite3 ships compiled for Electron's ABI: DB access must go through the app's own bundled addon (`/opt/infinitary/node_modules/better-sqlite3`), never the image's system node (see `scripts/seed-infinitary-settings.sh`).
+- better-sqlite3 ships compiled for Electron's ABI: DB access must go through the app's own bundled addon (`/opt/infinitary/node_modules/better-sqlite3`), never the image's system node (see `docker/seed-infinitary-settings.sh`).
 - Provider rate limits (lscr.io pulls, upstream 429s on 9Router/OmniRoute calls) are environmental: degrade to loud warnings, never fail boot - CI fails the job only on critical self-check failures.
 - `runuser` is root-only and not on abc's PATH: never call it from inside a shell that was itself opened with `runuser -l abc` (commit `f5bb193`, CI run 50551442618).
 - For anything the image itself does not cover (host tooling, an install script, an upstream CLI), reproduce in a throwaway container first - the `docker-test-shell` skill owns that pattern; a host-passing test proves nothing about the image.

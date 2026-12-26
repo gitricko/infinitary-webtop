@@ -96,12 +96,12 @@ check-deps-fix:
 # build time - a named volume shadows build-time writes under /config), so a
 # fresh container is configured with no UI pass; re-running it here is
 # idempotent and never overwrites a file a container already has.
-# See scripts/seed-infinitary-settings.sh --help for the why and for the four
+# See docker/seed-infinitary-settings.sh --help for the why and for the four
 # places Infinitary keeps its settings. Run as the user that owns the data
 # folder; pass --no-accounts to seed only the account store (no DB rows) or
 # --only-rows to seed only the DB rows.
 seed-infinitary:
-	./scripts/seed-infinitary-settings.sh
+	./docker/seed-infinitary-settings.sh
 
 clean:
 	$(MAKE) stop

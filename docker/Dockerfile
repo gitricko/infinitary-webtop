@@ -370,7 +370,7 @@ RUN chmod 0755 /usr/local/bin/add-ninerouter-provider /usr/local/bin/add-tailsca
 # cannot.
 #
 # The seed tree is applied to the data folder on FIRST BOOT by
-# scripts/seed-infinitary-settings.sh (below is only where it is COPIED to),
+# docker/seed-infinitary-settings.sh (below is only where it is COPIED to),
 # which installs the account store and writes the DB rows that point the first
 # mate at the seeded connection. It refuses while the app runs and never
 # overwrites a file a container already has.
@@ -398,12 +398,11 @@ RUN mkdir -p /etc/infinitary \
 
 # The seed script itself, OUTSIDE the init dir (it is run by hand and by CI,
 # never at boot: a seeded container gets its store from the build-time run
-# below, and a re-run must not fight a configured container). It ships from
-# docker/seed-infinitary-settings.sh, NOT from scripts/: the build context is
-# ./docker (see .github/workflows/docker-publish.yml), so a COPY of
-# ../scripts/** is outside the context and fails the build. The repo copy is
-# the one `make seed-infinitary` and the README point at; this is its shipped
-# twin, and check-deps.sh keeps the two in step.
+# below, and a re-run must not fight a configured container). This file IS the
+# only copy in the repository: the build context is ./docker (see
+# .github/workflows/docker-publish.yml), so anything outside it cannot be
+# COPYed at all - a COPY of ../scripts/** is outside the context and fails the
+# build. `make seed-infinitary` and the README point back at this same path.
 COPY --chown=abc:abc seed-infinitary-settings.sh /usr/local/bin/seed-infinitary
 RUN chmod 0755 /usr/local/bin/seed-infinitary
 
