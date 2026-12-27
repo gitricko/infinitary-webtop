@@ -36,6 +36,23 @@ name: Dependency drift check
 #
 # NOTE FOR BRANCH PROTECTION: this workflow is safe to mark required.
 # docker-publish.yml still is NOT (same reasoning as its own header).
+#
+# ── Exit-code contract: BOTH failures are red ──
+#
+# This job exits 1 in two distinct cases and 0 in one:
+#   0  every pin resolved AND equals upstream, and the README badge block is
+#      in sync with docker/Dockerfile.
+#   1  DRIFTED — a pin is behind upstream ([UPDATE AVAILABLE] / [DESYNC] row).
+#      Failing on drift is deliberate policy, not an oversight: the README
+#      carries this workflow's badge, so "red pill" is how the drift becomes
+#      visible at a glance. The consequence is accepted: an upstream release
+#      turns the check red until someone runs `make check-deps-fix` and
+#      re-bakes. No auto-bump, no allowlist, no softening.
+#   1  BROKEN  — the check could not do its job (UNAVAILABLE pin, seed
+#      invariant failed, badge block desynced).
+# The two share an exit code and differ in their `::error` titles, the job
+# summary's Result line, and the final status line, so a reader of the log can
+# always tell "upstream moved, go bump" from "something is wrong here".
 
 on:
   # No `paths:` filter — see the trap note above. Every PR gets a check.
@@ -88,13 +105,30 @@ jobs:
           bash scripts/check-deps.sh > "$REPORT" 2>&1 || STATUS=$?
           cat "$REPORT"
 
-          # ── Separating "drift found" from "check broken" ──
+          # ── Both outcomes FAIL; only the MESSAGES differ ──
           #
-          # scripts/check-deps.sh's exit code already draws that line, and this
-          # step reads it that way rather than guessing:
+          # Policy (the captain's, 2026-12-27): dependency drift is RED. A pin
+          # behind upstream must show up as a failing check, because this
+          # workflow's badge sits in the README and "the pill is red" is the
+          # signal that someone has to bump. There is deliberately no
+          # auto-bump and no allowlist here: the red is the point.
+          #
+          # "Broken" and "drifted" are still DIFFERENT failures and are
+          # reported under different `::error` titles, because they call for
+          # different actions:
+          #   drifted  — upstream shipped something; run `make check-deps-fix`
+          #              and re-bake the image. Expected, actionable, not a
+          #              defect in this repo.
+          #   broken   — the check itself could not do its job (a pin resolves
+          #              to UNAVAILABLE, a seed invariant failed, the README's
+          #              badge block is desynced from the Dockerfile). This is
+          #              a defect somewhere and needs investigating.
+          #
+          # scripts/check-deps.sh's exit code separates the two on its side and
+          # this step reads it that way rather than guessing:
           #   exit 0  — the report was produced. This INCLUDES the case where
           #            updates are available: `[UPDATE AVAILABLE]` is printed
-          #            and the run still exits 0 (the `exit 0` after the
+          #            and the script still exits 0 (the `exit 0` after the
           #            report-only branch). So a non-zero exit is NEVER just
           #            "upstream shipped something".
           #   exit 1  — a real invariant is broken: the seed script drifted
@@ -103,8 +137,9 @@ jobs:
           #            for the pinned tag.
           #   exit 2  — bad invocation.
           #
-          # So: exit status + UNAVAILABLE rows = breakage (fail). Drift markers
-          # in the report text = advisory (warn, never fail).
+          # So: exit status + UNAVAILABLE rows = BROKEN. Drift markers in the
+          # report text = DRIFTED. Both exit non-zero below; BROKEN separates
+          # the two in the messages.
           BROKEN=0
 
           if [ "$STATUS" -ne 0 ]; then
@@ -122,13 +157,24 @@ jobs:
             BROKEN=1
           fi
 
-          # ── Drift: report it, do not block on it ──
+          # ── Drift: red, on purpose ──
           #
-          # Failing here would make every PR red whenever upstream ships, which
-          # is noise rather than signal, and would train people to ignore red.
-          # The actionable output is a warning annotation plus the job summary;
-          # the fix is a human running `make check-deps-fix` in a PR of its own.
+          # This used to be advisory (warn + green). It fails now, at the
+          # captain's request, so the README pill goes red the moment upstream
+          # ships and stays red until someone bumps. Accept the consequence:
+          # every upstream release turns this check red until a bump PR lands.
+          # That is the wanted behaviour - do not soften it back, do not add an
+          # allowlist, do not auto-bump.
           DRIFT="$(grep -E '\[UPDATE AVAILABLE\]|\[DESYNC' "$REPORT" || true)"
+          if [ -n "$DRIFT" ]; then
+            # One error annotation per drifting pin, so the failure is visible
+            # inline on the PR and not only in the job summary. The title is
+            # distinct from the BROKEN titles on purpose.
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              echo "::error title=Dependency drift: pin behind upstream::$(printf '%s' "$line" | sed 's/^[[:space:]]*//') - run: make check-deps-fix, then re-bake the image"
+            done <<< "$DRIFT"
+          fi
 
           # Badge drift is a different animal: it is deterministic and entirely
           # internal (README's managed block vs the Dockerfile ARGs), so it can
@@ -145,10 +191,16 @@ jobs:
           {
             echo "### Dependency pins vs upstream"
             echo
-            if [ "$BROKEN" -ne 0 ]; then
-              echo "**Result: BROKEN.** The check itself could not complete or a repo invariant failed. See the error annotations."
+            # Three BROKEN flavours and one DRIFT, each named for what a
+            # reader must do next. UNRESOLVED is its own case, not lumped in
+            # with a failed invariant: "we learned nothing about upstream" and
+            # "a repo invariant failed" send a reader to different places.
+            if grep -qE 'UNAVAILABLE|NOT FOUND upstream' "$REPORT"; then
+              echo "**Result: BROKEN (unresolved).** At least one pin could not be resolved against upstream, so this run learned nothing. See the error annotations."
+            elif [ "$STATUS" -ne 0 ] || [ "$BADGE_STATUS" -ne 0 ]; then
+              echo "**Result: BROKEN (invariant).** check-deps.sh or the badge sync reported a broken repo invariant. See the error annotations."
             elif [ -n "$DRIFT" ]; then
-              echo "**Result: drift found (advisory).** Every pin resolved; some are behind upstream. This check does not fail on drift - fix it with \`make check-deps-fix\` in a PR of its own."
+              echo "**Result: DRIFT — failing by policy.** Every pin resolved; some are behind upstream. Run \`make check-deps-fix\` and re-bake the image. This check fails on drift deliberately, so the README pill shows it."
             else
               echo "**Result: all pins current.**"
             fi
@@ -176,18 +228,16 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # One annotation per drifting pin, so the PR shows it inline.
-          if [ -n "$DRIFT" ]; then
-            while IFS= read -r line; do
-              [ -n "$line" ] || continue
-              echo "::warning file=docker/Dockerfile::pin behind upstream - $(printf '%s' "$line" | sed 's/^[[:space:]]*//')"
-            done <<< "$DRIFT"
-          fi
-
           rm -f "$REPORT"
 
-          if [ "$BROKEN" -ne 0 ]; then
-            echo "Failing on broken check / broken invariant (NOT on available updates)."
+          # Drift fails here too (see "Drift: red, on purpose" above). Both
+          # branches exit 1; the line above says which one fired.
+          if [ -n "$DRIFT" ]; then
+            echo "FAIL: dependency drift - a pin is behind upstream. This check fails on drift by policy (see the README pill)."
             exit 1
           fi
-          echo "OK: check completed; drift (if any) reported above without blocking."
+          if [ "$BROKEN" -ne 0 ]; then
+            echo "FAIL: the dependency check itself is broken (unresolved upstream / broken invariant)."
+            exit 1
+          fi
+          echo "OK: every pin resolved and current against upstream."
