@@ -13,12 +13,12 @@ ARG OMNIROUTE_VERSION=3.8.56
 # Electron binary has `app.isPackaged === false` (src/main/app.ts). Pinned
 # like every dependency here; bump with `make check-deps-fix` (scripts/check-deps.sh
 # compares it against the upstream GitHub release tag) and re-bake.
-ARG INFINITARY_VERSION=0.8.22
+ARG INFINITARY_VERSION=0.8.23
 # The exact commit the tag points at (verified with `git ls-remote --tags`);
 # the clone is pinned to it and then checked, so a moved/retagged tag cannot
 # silently change what the image builds.
-ARG INFINITARY_SHA=58944c7bde516d13257752bdbc5d1780b8d3c5cf
-# The exact pnpm the upstream repo pins via packageManager at v0.8.22.
+ARG INFINITARY_SHA=6808758448a4e4342ae267bf86c25cc354e4fb0a
+# The exact pnpm the upstream repo pins via packageManager at v0.8.23.
 ARG PNPM_VERSION=11.1.2
 
 # Stage 1: Node.js build environment
